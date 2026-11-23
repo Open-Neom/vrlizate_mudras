@@ -129,9 +129,12 @@ class VrMudraWorldTurnDetector {
   static bool isChakraTurnModifier(VrMudraHandReading? hand) {
     if (hand == null || !hand.isTracked) return false;
     final sig = hand.signature;
+    if (sig.index == VrDigitCurlState.extended && hand.indexCurl < 0.24) {
+      return false;
+    }
     final ringContact =
         sig.thumbContact == VrThumbContactChannel.indexTip ||
-        sig.thumbIndexApertureMeters <= 0.044;
+        sig.thumbIndexApertureMeters <= 0.035;
     final outerOpen =
         sig.middle != VrDigitCurlState.folded &&
         sig.ring != VrDigitCurlState.folded;

@@ -261,16 +261,17 @@ abstract final class VrStandardMudraCatalog {
       priority: 30,
     ),
 
-    // CORE 2 (Prio 22): Gyan (OK ring: Thumb+Index contact, M/R open) -> Confirm
+    // CORE 2 (Prio 22): Gyan (OK ring: curved Index + Thumb contact, M/R open) -> Confirm
     const VrMudraRule(
       id: idGyanConfirm,
       nameEs: 'Gyan · Anillo OK',
       shortLabelEs: 'Confirmar',
       emoji: '👌',
       descriptionEs:
-          'Une pulgar e índice formando un círculo con medio y anular abiertos (0.38 s).',
+          'Une pulgar e índice formando un círculo cerrado con medio y anular abiertos (0.38 s).',
       action: VrMudraSemanticAction.confirmSelect,
       rightPattern: VrMudraHandPattern(
+        index: VrMudraDigitFilter.archedOrFolded,
         middle: VrMudraDigitFilter.extendedOrArched,
         ring: VrMudraDigitFilter.extendedOrArched,
         thumbContact: VrThumbContactChannel.indexTip,

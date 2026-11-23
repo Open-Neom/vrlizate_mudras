@@ -179,8 +179,25 @@ class VrMudraFingerWalkDetector {
         : (timeSeconds - _lastTimeSeconds!).clamp(0.005, 0.20);
     _lastTimeSeconds = timeSeconds;
 
-    final walkHand = handednessSwapped ? right : left;
-    final compassHand = handednessSwapped ? left : right;
+    final preferredWalk = handednessSwapped ? right : left;
+    final preferredCompass = handednessSwapped ? left : right;
+
+    // Handedness-flip-proof resolution for 1D single-camera tracking:
+    // MediaPipe dorsal view can occasionally flip Left <-> Right on a single
+    // visible hand. If the preferred walk hand is not in ✌️ while the other
+    // hand IS clearly in ✌️, seamlessly let that hand drive Padacara walk!
+    final VrMudraHandReading? walkHand;
+    final VrMudraHandReading? compassHand;
+    if (preferredWalk?.isFingerWalkStance == true) {
+      walkHand = preferredWalk;
+      compassHand = preferredCompass;
+    } else if (preferredCompass?.isFingerWalkStance == true) {
+      walkHand = preferredCompass;
+      compassHand = preferredWalk;
+    } else {
+      walkHand = preferredWalk;
+      compassHand = preferredCompass;
+    }
 
     final hasCompass = compassHand?.isIndexCompassStance == true;
     final compassX = hasCompass ? compassHand!.aimSteerX : 0.0;
@@ -190,7 +207,7 @@ class VrMudraFingerWalkDetector {
     // Case 1: Padacara Finger-Walk (Index + Middle extended/arched, Ring + Pinky folded).
     final inWalkStance = walkHand?.isFingerWalkStance == true;
     if (inWalkStance) {
-      _stanceGraceRemaining = 0.16;
+      _stanceGraceRemaining = 0.24;
     } else if (_stanceGraceRemaining > 0.0) {
       _stanceGraceRemaining = math.max(0.0, _stanceGraceRemaining - dt);
     }

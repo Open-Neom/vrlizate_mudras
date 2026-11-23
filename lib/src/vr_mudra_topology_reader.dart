@@ -307,28 +307,32 @@ class VrMudraTopologyReader {
       }
     }
 
-    // 2. Scale-invariant thumb contact channel with Schmitt-trigger hysteresis
-    //    so 👌 OK rings stay rock-solid even at oblique 1D camera angles.
+    // 2. Scale-invariant thumb contact channel with Schmitt-trigger hysteresis.
+    //    Tightened for 1D worldLandmarks21 (0.34 enter / 0.40 release) and
+    //    gated against straight-index open palms so flat hands never misfire 👌.
     final thumbTip = geomPts[4];
     var contact = VrThumbContactChannel.none;
     var bestContactRatio = _lastThumbContact == VrThumbContactChannel.none
-        ? 0.45
-        : 0.53;
-    void checkTip(int tipIdx, VrThumbContactChannel channel) {
+        ? 0.34
+        : 0.40;
+    void checkTip(int tipIdx, VrThumbContactChannel channel, int digitIdx) {
       final r = (thumbTip - geomPts[tipIdx]).length / palmScale;
-      final limit = _lastThumbContact == channel ? 0.53 : 0.45;
+      final limit = _lastThumbContact == channel ? 0.40 : 0.34;
+      // An open straight finger (curl < 0.24) cannot form a real OK ring unless
+      // the tips are tightly pressed together (< 0.24 * palmScale).
+      if (digitIdx == 1 && _smoothedCurls[1] < 0.24 && r >= 0.24) return;
       if (r < limit && r < bestContactRatio) {
         bestContactRatio = r;
         contact = channel;
       }
     }
 
-    checkTip(8, VrThumbContactChannel.indexTip);
-    checkTip(12, VrThumbContactChannel.middleTip);
-    checkTip(16, VrThumbContactChannel.ringTip);
-    checkTip(20, VrThumbContactChannel.littleTip);
+    checkTip(8, VrThumbContactChannel.indexTip, 1);
+    checkTip(12, VrThumbContactChannel.middleTip, 2);
+    checkTip(16, VrThumbContactChannel.ringTip, 3);
+    checkTip(20, VrThumbContactChannel.littleTip, 4);
     if (contact == VrThumbContactChannel.none &&
-        (thumbTip - geomPalmCenter).length / palmScale < 0.38) {
+        (thumbTip - geomPalmCenter).length / palmScale < 0.35) {
       contact = VrThumbContactChannel.palmCenter;
     }
     _lastThumbContact = contact;
