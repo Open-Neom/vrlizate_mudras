@@ -12,6 +12,8 @@ enum VrMudraSemanticAction {
   jump('Saltar', '👍'),
   toggleMenu('Abrir / Cerrar Menú', '🤟'),
   backExit('Volver / Salir', '↩'),
+  anjaliGreet('Anjali · Saludo Namaste', '🙏'),
+  hakiniInvokeItzli('Hakini · Esfera Itzli', '🤲'),
   customCommand('Acción Personalizada', '✨');
 
   const VrMudraSemanticAction(this.labelEs, this.emoji);
@@ -165,11 +167,61 @@ class VrMudraRule {
 /// curl space so single-camera mobile tracking never confuses commands.
 abstract final class VrStandardMudraCatalog {
   static const String idVajraBack = 'mudra_vajra_back';
+  static const String idAnjaliGreet = 'mudra_anjali_greet';
+  static const String idHakiniItzli = 'mudra_hakini_itzli';
   static const String idGyanConfirm = 'mudra_gyan_confirm';
   static const String idAbhayaPassthrough = 'mudra_abhaya_passthrough';
   static const String idShakaRecenter = 'mudra_shaka_recenter';
   static const String idMerudandaJump = 'mudra_merudanda_jump';
   static const String idAgniMenu = 'mudra_agni_menu';
+
+  static const VrMudraRule anjaliRule = VrMudraRule(
+    id: idAnjaliGreet,
+    nameEs: 'Anjali · Namaste',
+    shortLabelEs: 'Saludo Namaste',
+    emoji: '🙏',
+    descriptionEs:
+        'Une ambas palmas abiertas a la misma altura frente al pecho por 0.65 s para saludar NPCs o activar aura.',
+    action: VrMudraSemanticAction.anjaliGreet,
+    leftPattern: VrMudraHandPattern(
+      index: VrMudraDigitFilter.extended,
+      middle: VrMudraDigitFilter.extended,
+      ring: VrMudraDigitFilter.extended,
+      little: VrMudraDigitFilter.extendedOrArched,
+    ),
+    rightPattern: VrMudraHandPattern(
+      index: VrMudraDigitFilter.extended,
+      middle: VrMudraDigitFilter.extended,
+      ring: VrMudraDigitFilter.extended,
+      little: VrMudraDigitFilter.extendedOrArched,
+    ),
+    holdDuration: Duration(milliseconds: 650),
+    cooldown: Duration(milliseconds: 1400),
+    priority: 28,
+  );
+
+  static const VrMudraRule hakiniRule = VrMudraRule(
+    id: idHakiniItzli,
+    nameEs: 'Hakini · Esfera Itzli',
+    shortLabelEs: 'Invocar Itzli',
+    emoji: '🤲',
+    descriptionEs:
+        'Enfrenta ambas manos con dedos arqueados formando una esfera por 0.65 s para despertar a Itzli / SAIA.',
+    action: VrMudraSemanticAction.hakiniInvokeItzli,
+    leftPattern: VrMudraHandPattern(
+      index: VrMudraDigitFilter.arched,
+      middle: VrMudraDigitFilter.arched,
+      ring: VrMudraDigitFilter.arched,
+    ),
+    rightPattern: VrMudraHandPattern(
+      index: VrMudraDigitFilter.arched,
+      middle: VrMudraDigitFilter.arched,
+      ring: VrMudraDigitFilter.arched,
+    ),
+    holdDuration: Duration(milliseconds: 650),
+    cooldown: Duration(milliseconds: 1500),
+    priority: 26,
+  );
 
   static List<VrMudraRule> defaults() => <VrMudraRule>[
     // Priority 30: Bimanual Double Fist (Vajra) -> Back / Exit experience

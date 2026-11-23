@@ -524,6 +524,105 @@ void main() {
       expect(customFired!.ruleId, recorded.id);
       expect(customFired.action, VrMudraSemanticAction.jump);
     });
+
+    test('Chakra-Turn rotates world via left OK ring + right hand sweep without misfiring Confirm', () {
+      final engine = VrMudraCommandEngine();
+      engine.setArmed(true, nowSeconds: 0.0);
+
+      final leftChakra = VrMudraHandInput(
+        tracked: true,
+        confidence: 0.95,
+        landmarks21Normalized: _buildHandLandmarks(
+          hand: ControllerHand.left,
+          palmOrigin: vm.Vector3(0.28, 0.55, 0.0),
+          thumbIndexContact: true,
+          middleExt: true,
+          ringExt: true,
+          pinkyExt: true,
+        ),
+      );
+
+      // Anchor right hand at x=0.62, then sweep right to x=0.84 (+X -> positive yaw).
+      late VrMudraFrameState last;
+      for (var i = 0; i < 14; i++) {
+        final rx = i == 0 ? 0.62 : (0.62 + i * 0.018).clamp(0.62, 0.86);
+        final ry = i == 0 ? 0.54 : (0.54 - i * 0.008).clamp(0.42, 0.54);
+        final rightManip = VrMudraHandInput(
+          tracked: true,
+          confidence: 0.95,
+          landmarks21Normalized: _buildHandLandmarks(
+            hand: ControllerHand.right,
+            palmOrigin: vm.Vector3(rx, ry, 0.0),
+            thumbExt: true,
+            indexExt: true,
+            middleExt: true,
+            ringExt: true,
+            pinkyExt: true,
+          ),
+        );
+        last = engine.update(
+          leftInput: leftChakra,
+          rightInput: rightManip,
+          timeSeconds: 0.1 + i * 0.04,
+        );
+        expect(last.triggeredEvent, isNull);
+      }
+
+      expect(last.worldTurn.active, isTrue);
+      expect(last.worldTurn.isTurning, isTrue);
+      expect(last.worldTurn.lookX, greaterThan(0.55));
+      expect(last.worldTurn.lookY, greaterThan(0.15));
+      expect(last.worldTurn.cumulativeYawRadians, greaterThan(0.30));
+    });
+
+    test('Anjali pressed palms at same height triggers anjaliGreet without disarming Dhyana Gate', () {
+      final engine = VrMudraCommandEngine();
+      engine.setArmed(true, nowSeconds: 0.0);
+
+      final leftPalm = VrMudraHandInput(
+        tracked: true,
+        confidence: 0.95,
+        palmDepthMeters: 0.45,
+        headRelativeMeters: vm.Vector3(-0.04, 0.0, -0.45),
+        landmarks21Normalized: _buildHandLandmarks(
+          hand: ControllerHand.left,
+          palmOrigin: vm.Vector3(0.46, 0.52, 0.0),
+          thumbExt: true,
+          indexExt: true,
+          middleExt: true,
+          ringExt: true,
+          pinkyExt: true,
+        ),
+      );
+      final rightPalm = VrMudraHandInput(
+        tracked: true,
+        confidence: 0.95,
+        palmDepthMeters: 0.45,
+        headRelativeMeters: vm.Vector3(0.04, 0.0, -0.45),
+        landmarks21Normalized: _buildHandLandmarks(
+          hand: ControllerHand.right,
+          palmOrigin: vm.Vector3(0.54, 0.52, 0.0),
+          thumbExt: true,
+          indexExt: true,
+          middleExt: true,
+          ringExt: true,
+          pinkyExt: true,
+        ),
+      );
+
+      VrMudraCommandEvent? fired;
+      for (var i = 0; i < 25; i++) {
+        final st = engine.update(
+          leftInput: leftPalm,
+          rightInput: rightPalm,
+          timeSeconds: 0.1 + i * 0.035,
+        );
+        expect(st.isArmed, isTrue);
+        if (st.triggeredEvent != null) fired = st.triggeredEvent;
+      }
+      expect(fired, isNotNull);
+      expect(fired!.action, VrMudraSemanticAction.anjaliGreet);
+    });
   });
 
   group('VrMudraCatalogPanel widget', () {

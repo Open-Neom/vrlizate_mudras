@@ -15,6 +15,7 @@ import 'vr_mudra_action_registry.dart';
 import 'vr_mudra_finger_walk_detector.dart';
 import 'vr_mudra_gate.dart';
 import 'vr_mudra_topology_reader.dart';
+import 'vr_mudra_world_turn_detector.dart';
 
 /// Discrete command event fired once when an eMudra rule finishes its hold timer.
 @immutable
@@ -67,6 +68,26 @@ class VrMudraCommandEvent {
             'mudraJump': true,
           },
         );
+      case VrMudraSemanticAction.anjaliGreet:
+        return VrInputEvent(
+          type: VrInputType.buttonY,
+          source: VrInputSource.cameraHand,
+          data: <String, dynamic>{
+            'emudra': ruleId,
+            'action': action.name,
+            'anjaliGreet': true,
+          },
+        );
+      case VrMudraSemanticAction.hakiniInvokeItzli:
+        return VrInputEvent(
+          type: VrInputType.buttonY,
+          source: VrInputSource.cameraHand,
+          data: <String, dynamic>{
+            'emudra': ruleId,
+            'action': action.name,
+            'hakiniItzli': true,
+          },
+        );
       case VrMudraSemanticAction.toggleMenu:
       case VrMudraSemanticAction.togglePassthrough:
       case VrMudraSemanticAction.customCommand:
@@ -116,6 +137,7 @@ class VrMudraFrameState {
     required this.left,
     required this.right,
     required this.walk,
+    this.worldTurn = VrMudraWorldTurnUpdate.idle,
     this.chargingRule,
     this.chargingProgress = 0.0,
     this.triggeredEvent,
@@ -128,12 +150,16 @@ class VrMudraFrameState {
     left: VrMudraHandReading.untracked(ControllerHand.left),
     right: VrMudraHandReading.untracked(ControllerHand.right),
     walk: VrMudraWalkUpdate.idle,
+    worldTurn: VrMudraWorldTurnUpdate.idle,
   );
 
   final VrMudraGateState gate;
   final VrMudraHandReading left;
   final VrMudraHandReading right;
   final VrMudraWalkUpdate walk;
+
+  /// Real-time Chakra-Turn bimanual world rotation ("Joystick de Mirar").
+  final VrMudraWorldTurnUpdate worldTurn;
 
   /// Rule currently charging its hold timer (when armed & matched).
   final VrMudraRule? chargingRule;
@@ -169,6 +195,23 @@ class VrMudraFrameState {
       },
     );
   }
+
+  /// Builds a standard right-stick [VrInputEvent] for Chakra-Turn world
+  /// rotation (equivalent to the Right "MIRAR" Joystick).
+  VrInputEvent toLookInputEvent() {
+    return VrInputEvent(
+      type: VrInputType.navigate,
+      source: VrInputSource.cameraHand,
+      active: worldTurn.isTurning,
+      data: <String, dynamic>{
+        'stick': VrGamepadStick.right,
+        'x': worldTurn.isTurning ? worldTurn.lookX : 0.0,
+        'y': worldTurn.isTurning ? worldTurn.lookY : 0.0,
+        'mudraLook': true,
+        'mudraLookIntensity': worldTurn.intensity,
+      },
+    );
+  }
 }
 
 /// Real-time orchestrator combining:
@@ -181,16 +224,19 @@ class VrMudraCommandEngine {
     VrMudraActionRegistry? registry,
     VrMudraGate? gate,
     VrMudraFingerWalkDetector? fingerWalk,
+    VrMudraWorldTurnDetector? worldTurn,
     this.dropoutGraceSeconds = 0.12,
   }) : registry = registry ?? VrMudraActionRegistry(),
        gate = gate ?? VrMudraGate(),
        fingerWalk = fingerWalk ?? VrMudraFingerWalkDetector(),
+       worldTurn = worldTurn ?? VrMudraWorldTurnDetector(),
        _leftReader = VrMudraTopologyReader(hand: ControllerHand.left),
        _rightReader = VrMudraTopologyReader(hand: ControllerHand.right);
 
   final VrMudraActionRegistry registry;
   final VrMudraGate gate;
   final VrMudraFingerWalkDetector fingerWalk;
+  final VrMudraWorldTurnDetector worldTurn;
   final double dropoutGraceSeconds;
 
   final VrMudraTopologyReader _leftReader;
@@ -228,6 +274,7 @@ class VrMudraCommandEngine {
     _rightReader.reset();
     gate.reset();
     fingerWalk.reset();
+    worldTurn.reset();
     _chargingRuleId = null;
     _chargingAccumSeconds = 0.0;
     _chargingGraceRemaining = 0.0;
@@ -241,6 +288,7 @@ class VrMudraCommandEngine {
     _syncArmedNotifier();
     if (!armed) {
       fingerWalk.reset();
+      worldTurn.reset();
       _clearCharging();
     }
     final t = nowSeconds ?? _lastTimeSeconds ?? 0.0;
@@ -336,6 +384,7 @@ class VrMudraCommandEngine {
       _syncArmedNotifier();
       _clearCharging();
       fingerWalk.reset();
+      worldTurn.reset();
       _lastBanner = gateState.armed
           ? '🪷 eMudras ACTIVOS'
           : '🪷 eMudras pausados';
@@ -349,6 +398,7 @@ class VrMudraCommandEngine {
         gateState.stackedDetected) {
       if (!gateState.isEffectiveArmed || suppressed) {
         fingerWalk.reset();
+        worldTurn.reset();
       }
       _clearCharging();
       final next = VrMudraFrameState(
@@ -356,6 +406,7 @@ class VrMudraCommandEngine {
         left: left,
         right: right,
         walk: VrMudraWalkUpdate.idle,
+        worldTurn: VrMudraWorldTurnUpdate.idle,
         lastTriggeredBanner: _lastBanner,
         lastTriggeredTimestampSeconds: _lastBannerTime,
       );
@@ -372,9 +423,33 @@ class VrMudraCommandEngine {
       suppressed: suppressed,
     );
 
-    // 3. Evaluate discrete combinatorial rules (skip single-hand discrete holds
-    //    while actively finger-walking, EXCEPT Abhaya open-palm brake & Vajra double-fist).
-    final candidate = registry.matchBestRule(left: left, right: right);
+    // 2b. Evaluate Chakra-Turn bimanual world rotation ("Joystick de Mirar"):
+    //     Modifier hand holds OK ring (`👌`) while the other hand sweeps to turn
+    //     the world 360° smoothly.
+    final worldTurnUpdate = worldTurn.update(
+      left: left,
+      right: right,
+      timeSeconds: timeSeconds,
+      handednessSwapped: registry.handednessSwapped,
+      suppressed: suppressed || walkUpdate.isMoving,
+    );
+
+    // 3. Evaluate geometric bimanual mystical eMudras (Anjali Namaste & Hakini
+    //    Itzli Sphere) first, then fall back to standard/custom discrete rules.
+    VrMudraRule? candidate = _matchGeometricBimanualRule(
+      left: left,
+      right: right,
+    );
+    candidate ??= registry.matchBestRule(left: left, right: right);
+
+    // While Chakra-Turn is actively engaged (Left 👌 + Right hand rotating world),
+    // never misfire single-hand Gyan Confirm on that left OK ring.
+    if (worldTurnUpdate.active &&
+        candidate != null &&
+        candidate.action == VrMudraSemanticAction.confirmSelect) {
+      candidate = null;
+    }
+
     VrMudraRule? activeChargingRule;
     double activeProgress = 0.0;
     VrMudraCommandEvent? triggered;
@@ -383,6 +458,8 @@ class VrMudraCommandEngine {
         candidate != null &&
         (!walkUpdate.isMoving ||
             candidate.action == VrMudraSemanticAction.togglePassthrough ||
+            candidate.action == VrMudraSemanticAction.backExit) &&
+        (!worldTurnUpdate.isTurning ||
             candidate.action == VrMudraSemanticAction.backExit);
 
     // Abhaya open palm instantly brakes active finger-walk momentum!
@@ -451,6 +528,7 @@ class VrMudraCommandEngine {
       left: left,
       right: right,
       walk: walkUpdate,
+      worldTurn: worldTurnUpdate,
       chargingRule: activeChargingRule,
       chargingProgress: activeProgress,
       triggeredEvent: triggered,
@@ -461,6 +539,54 @@ class VrMudraCommandEngine {
     return next;
   }
 
+  /// Evaluates spatial-proximity bimanual Indian mudras (**Anjali Namaste**
+  /// pressed palms at chest height vs **Hakini** hollow fingertip sphere)
+  /// cleanly disjoint from vertical stacked-hands Dhyana Gate.
+  VrMudraRule? _matchGeometricBimanualRule({
+    required VrMudraHandReading left,
+    required VrMudraHandReading right,
+  }) {
+    if (!left.isTracked || !right.isTracked) return null;
+    if (left.confidence < 0.35 || right.confidence < 0.35) return null;
+    if (left.isFistStance || right.isFistStance) return null;
+
+    final depthDelta = (left.palmDepthMeters - right.palmDepthMeters).abs();
+    if (depthDelta > 0.22) return null;
+
+    final normDx = (left.palmCenterNormalized.x - right.palmCenterNormalized.x)
+        .abs();
+    final normDy = (left.palmCenterNormalized.y - right.palmCenterNormalized.y)
+        .abs();
+
+    // 1. Anjali (Namaste): Both open palms pressed close together at the SAME
+    //    vertical height (`normDy < 0.045`, disjoint from stacked Dhyana Gate!).
+    if (normDx <= 0.17 &&
+        normDy < 0.045 &&
+        VrStandardMudraCatalog.anjaliRule.matches(left: left, right: right)) {
+      return VrStandardMudraCatalog.anjaliRule;
+    }
+
+    // 2. Hakini (Itzli Wisdom Sphere): Both hands slightly separated facing
+    //    each other with fingers arched into a hollow sphere (`A` curls).
+    final leftArched =
+        (left.indexCurl >= 0.30 && left.indexCurl <= 0.70) &&
+        (left.middleCurl >= 0.30 && left.middleCurl <= 0.70) &&
+        (left.ringCurl >= 0.30 && left.ringCurl <= 0.70);
+    final rightArched =
+        (right.indexCurl >= 0.30 && right.indexCurl <= 0.70) &&
+        (right.middleCurl >= 0.30 && right.middleCurl <= 0.70) &&
+        (right.ringCurl >= 0.30 && right.ringCurl <= 0.70);
+    if (normDx >= 0.09 &&
+        normDx <= 0.38 &&
+        normDy <= 0.12 &&
+        leftArched &&
+        rightArched) {
+      return VrStandardMudraCatalog.hakiniRule;
+    }
+
+    return null;
+  }
+
   void _clearCharging() {
     _chargingRuleId = null;
     _chargingAccumSeconds = 0.0;
@@ -468,6 +594,12 @@ class VrMudraCommandEngine {
   }
 
   VrMudraRule? _findRuleById(String id) {
+    if (id == VrStandardMudraCatalog.idAnjaliGreet) {
+      return VrStandardMudraCatalog.anjaliRule;
+    }
+    if (id == VrStandardMudraCatalog.idHakiniItzli) {
+      return VrStandardMudraCatalog.hakiniRule;
+    }
     for (final rule in registry.rules) {
       if (rule.id == id) return rule;
     }

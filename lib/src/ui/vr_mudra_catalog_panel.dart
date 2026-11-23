@@ -17,11 +17,13 @@ class VrMudraCatalogPanel extends StatefulWidget {
     super.key,
     required this.engine,
     this.onClose,
+    this.onOpenSanctuary,
     this.compact = false,
   });
 
   final VrMudraCommandEngine engine;
   final VoidCallback? onClose;
+  final VoidCallback? onOpenSanctuary;
   final bool compact;
 
   @override
@@ -199,6 +201,15 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           onTap: () =>
               registry.setHandednessSwapped(!registry.handednessSwapped),
         ),
+        if (widget.onOpenSanctuary != null)
+          _ModeChip(
+            chipKey: const ValueKey('vr_mudra_open_sanctuary'),
+            active: true,
+            activeColor: const Color(0xFFF59E0B),
+            label: '🪷 Santuario Tutorial',
+            icon: Icons.auto_awesome_rounded,
+            onTap: widget.onOpenSanctuary!,
+          ),
       ],
     );
   }
@@ -333,34 +344,39 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           const SizedBox(height: 5),
           Text(
             '1) Junta una mano sobre la otra (0.6 s) para activar eMudras.\n'
-            '2) Mano $walkSide (✌️ Índice+Medio): alterna los dedos como caminando — '
-            'más rápido = más velocidad.\n'
-            '3) Mano $compassSide (☝️ Índice): apunta en 360° para dirigir el rumbo '
-            '(o ✊ Puño $walkSide + ☝️ Índice $compassSide para crucero fijo).',
+            '2) Caminar (✌️ $walkSide): alterna índice y medio — velocidad por ritmo + ☝️ $compassSide brújula 360°.\n'
+            '3) Girar Mundo (👌 $walkSide + mover $compassSide): rota todo el horizonte como Joystick de Mirar.\n'
+            '4) Místicos: 🙏 Anjali (saludo NPCs) · 🤲 Hakini (esfera Itzli) · ✋ Abhaya (Vista Real).',
             style: const TextStyle(
               color: Colors.white70,
-              fontSize: 10.2,
-              height: 1.35,
+              fontSize: 10.0,
+              height: 1.34,
             ),
           ),
           const SizedBox(height: 7),
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: LinearProgressIndicator(
-              value: (walk.intensity / 1.15).clamp(0.0, 1.0),
+              value: state.worldTurn.active
+                  ? state.worldTurn.intensity.clamp(0.0, 1.0)
+                  : (walk.intensity / 1.15).clamp(0.0, 1.0),
               minHeight: 7,
               backgroundColor: Colors.white12,
               valueColor: AlwaysStoppedAnimation<Color>(
-                walk.mode == VrMudraWalkMode.fistCompassCruise
-                    ? const Color(0xFF38BDF8)
-                    : const Color(0xFF34D399),
+                state.worldTurn.active
+                    ? const Color(0xFFFBBF24)
+                    : (walk.mode == VrMudraWalkMode.fistCompassCruise
+                          ? const Color(0xFF38BDF8)
+                          : const Color(0xFF34D399)),
               ),
             ),
           ),
           const SizedBox(height: 4),
           Text(
-            'Pasos: ${walk.stepCount} · '
-            'Brújula: ${walk.hasCompassSteering ? 'Activa (${walk.steerX.toStringAsFixed(2)}, ${walk.forwardY.toStringAsFixed(2)})' : 'Hacia tu mirada'}',
+            state.worldTurn.active
+                ? '🌀 Chakra-Turn activo · Giro (${state.worldTurn.lookX.toStringAsFixed(2)}, ${state.worldTurn.lookY.toStringAsFixed(2)})'
+                : 'Pasos: ${walk.stepCount} · '
+                      'Brújula: ${walk.hasCompassSteering ? 'Activa (${walk.steerX.toStringAsFixed(2)}, ${walk.forwardY.toStringAsFixed(2)})' : 'Hacia tu mirada'}',
             style: const TextStyle(color: Colors.white54, fontSize: 9.8),
           ),
         ],

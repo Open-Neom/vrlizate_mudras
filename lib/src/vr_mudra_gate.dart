@@ -142,11 +142,19 @@ class VrMudraGate {
         .abs();
     final normDy = (left.palmCenterNormalized.y - right.palmCenterNormalized.y)
         .abs();
+    // When already armed, require one hand vertically above the other
+    // (`normDy >= 0.045`) so same-level pressed palms cleanly trigger Anjali!
+    final minStackDy = _armed ? 0.045 : 0.0;
     final normClose =
-        normDx <= maxHorizontalNormDelta && normDy <= maxVerticalNormDelta;
+        normDx <= maxHorizontalNormDelta &&
+        normDy >= minStackDy &&
+        normDy <= maxVerticalNormDelta;
 
+    final headDy = (left.headRelativeMeters.y - right.headRelativeMeters.y).abs();
     final headDist = (left.headRelativeMeters - right.headRelativeMeters).length;
-    final metricClose = headDist <= maxHeadRelDistanceMeters;
+    final metricClose =
+        headDist <= maxHeadRelDistanceMeters &&
+        (!_armed || headDy >= 0.042);
 
     return normClose || metricClose;
   }
