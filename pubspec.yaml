@@ -1,0 +1,31 @@
+name: vrlizate_mudras
+description: Combinatorial eMudra hand-gesture reader, Dhyana stacked-hand
+  activation gate, finger-walk locomotion, and action catalog UI for VRlizate.
+version: 1.0.0
+homepage: https://github.com/Open-Neom/vrlizate_mudras
+repository: https://github.com/Open-Neom/vrlizate_mudras
+issue_tracker: https://github.com/Open-Neom/vrlizate_mudras/issues
+
+platforms:
+  android:
+  ios:
+  macos:
+  windows:
+  linux:
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  vector_math: ^2.2.0
+  vrlizate: ^1.13.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:

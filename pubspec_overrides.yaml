@@ -1,0 +1,5 @@
+dependency_overrides:
+  vrlizate:
+    path: ../vrlizate
+  vrlizate_physics:
+    path: ../vrlizate_physics
