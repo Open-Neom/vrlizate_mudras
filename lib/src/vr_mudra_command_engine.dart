@@ -16,6 +16,7 @@ import 'package:vrlizate/vrlizate.dart'
 import 'vr_mudra_action_registry.dart';
 import 'vr_mudra_finger_walk_detector.dart';
 import 'vr_mudra_gate.dart';
+import 'vr_mudra_mlp_classifier.dart';
 import 'vr_mudra_multiview_fusion.dart';
 import 'vr_mudra_topology_reader.dart';
 import 'vr_mudra_world_turn_detector.dart';
@@ -153,6 +154,8 @@ class VrMudraFrameState {
     this.worldTurn = VrMudraWorldTurnUpdate.idle,
     this.topology = VrMudraTrackingTopology.none,
     this.activeCameras = const <VrEMudraCameraRole>{},
+    this.leftMlpPrediction = VrMudraMlpPrediction.untracked,
+    this.rightMlpPrediction = VrMudraMlpPrediction.untracked,
     this.chargingRule,
     this.chargingProgress = 0.0,
     this.triggeredEvent,
@@ -183,6 +186,11 @@ class VrMudraFrameState {
 
   /// Specific camera roles contributing valid hand observations this frame.
   final Set<VrEMudraCameraRole> activeCameras;
+
+  /// Real-time HaGRID-v2-style Micro-MLP neural predictions (including
+  /// `no_gesture` false-positive rejection probabilities) per hand.
+  final VrMudraMlpPrediction leftMlpPrediction;
+  final VrMudraMlpPrediction rightMlpPrediction;
 
   /// Rule currently charging its hold timer (when armed & matched).
   final VrMudraRule? chargingRule;
@@ -525,6 +533,11 @@ class VrMudraCommandEngine {
       _lastBannerTime = timeSeconds;
     }
 
+    // Evaluate ultra-compact Micro-MLP (`no_gesture` + 7 canonical primitives)
+    // on both stabilized hand readings (< 30 µs total).
+    final leftMlp = VrMudraMlpClassifier.classifyReading(left);
+    final rightMlp = VrMudraMlpClassifier.classifyReading(right);
+
     // If standby, suppressed, or currently charging the stacked-hands gate,
     // do not emit locomotion or discrete actions.
     if (suppressed ||
@@ -543,6 +556,8 @@ class VrMudraCommandEngine {
         worldTurn: VrMudraWorldTurnUpdate.idle,
         topology: topology,
         activeCameras: camerasImmutable,
+        leftMlpPrediction: leftMlp,
+        rightMlpPrediction: rightMlp,
         lastTriggeredBanner: _lastBanner,
         lastTriggeredTimestampSeconds: _lastBannerTime,
       );
@@ -583,6 +598,21 @@ class VrMudraCommandEngine {
     if (worldTurnUpdate.active &&
         candidate != null &&
         candidate.action == VrMudraSemanticAction.confirmSelect) {
+      candidate = null;
+    }
+
+    // HaGRID-v2 style Micro-MLP `no_gesture` veto: reject borderline noisy
+    // single/bimanual discrete rule hits when the neural model strongly classifies
+    // the active hand as `no_gesture`.
+    if (candidate != null &&
+        _isVetoedByMicroMlp(
+          rule: candidate,
+          left: left,
+          right: right,
+          leftMlp: leftMlp,
+          rightMlp: rightMlp,
+          handednessSwapped: registry.handednessSwapped,
+        )) {
       candidate = null;
     }
 
@@ -702,6 +732,8 @@ class VrMudraCommandEngine {
       worldTurn: worldTurnUpdate,
       topology: topology,
       activeCameras: camerasImmutable,
+      leftMlpPrediction: leftMlp,
+      rightMlpPrediction: rightMlp,
       chargingRule: activeChargingRule,
       chargingProgress: activeProgress,
       triggeredEvent: triggered,
@@ -710,6 +742,55 @@ class VrMudraCommandEngine {
     );
     stateNotifier.value = next;
     return next;
+  }
+
+  /// Applies HaGRID-v2 `no_gesture` veto to core 1D discrete eMudra rules when
+  /// 21-point landmarks are present and the Micro-MLP strongly rejects the pose.
+  static bool _isVetoedByMicroMlp({
+    required VrMudraRule rule,
+    required VrMudraHandReading left,
+    required VrMudraHandReading right,
+    required VrMudraMlpPrediction leftMlp,
+    required VrMudraMlpPrediction rightMlp,
+    required bool handednessSwapped,
+  }) {
+    final VrMudraMlpClass? expected = switch (rule.id) {
+      VrStandardMudraCatalog.idGyanConfirm => VrMudraMlpClass.gyan,
+      VrStandardMudraCatalog.idMerudandaJump => VrMudraMlpClass.shikhara,
+      VrStandardMudraCatalog.idAgniMenu => VrMudraMlpClass.agni,
+      VrStandardMudraCatalog.idVajraBack => VrMudraMlpClass.vajra,
+      _ => null,
+    };
+    if (expected == null) return false;
+
+    final effLeft = handednessSwapped ? right : left;
+    final effRight = handednessSwapped ? left : right;
+    final effLeftMlp = handednessSwapped ? rightMlp : leftMlp;
+    final effRightMlp = handednessSwapped ? leftMlp : rightMlp;
+
+    if (rule.matchEitherHand) {
+      final single = rule.leftPattern ?? rule.rightPattern;
+      if (single == null) return false;
+      final leftMatches =
+          effLeft.isTracked && single.matchesSignature(effLeft.signature);
+      final rightMatches =
+          effRight.isTracked && single.matchesSignature(effRight.signature);
+      if (leftMatches && !effLeftMlp.vetoesClass(expected)) return false;
+      if (rightMatches && !effRightMlp.vetoesClass(expected)) return false;
+      return leftMatches || rightMatches;
+    }
+
+    if (rule.leftPattern != null && rule.rightPattern != null) {
+      return effLeftMlp.vetoesClass(expected) ||
+          effRightMlp.vetoesClass(expected);
+    }
+    if (rule.leftPattern != null) {
+      return effLeftMlp.vetoesClass(expected);
+    }
+    if (rule.rightPattern != null) {
+      return effRightMlp.vetoesClass(expected);
+    }
+    return false;
   }
 
   /// Evaluates spatial-proximity bimanual Indian mudras (**Anjali Namaste**
