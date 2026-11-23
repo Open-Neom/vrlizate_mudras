@@ -383,10 +383,10 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           ),
           const SizedBox(height: 5),
           Text(
-            '1) Junta una mano sobre la otra (0.6 s) para activar eMudras.\n'
-            '2) Caminar (✌️ $walkSide): alterna índice y medio — velocidad por ritmo + ☝️ $compassSide brújula 360°.\n'
-            '3) Girar Mundo (👌 $walkSide + mover $compassSide): rota todo el horizonte como Joystick de Mirar.\n'
-            '4) Místicos: 🙏 Anjali (saludo NPCs) · 🤲 Hakini (esfera Itzli) · ✋ Abhaya (Vista Real).',
+            '1) Activar (🙌 0.48 s): junta ambas manos abiertas frente a ti.\n'
+            '2) Caminar (✌️ $walkSide): alterna índice y medio + ☝️ $compassSide brújula 360°.\n'
+            '3) Girar Mundo (👌 $walkSide + deslizar $compassSide): rota el horizonte 360°.\n'
+            '4) 4 Sellos 1D sin colisión: 👌 Confirmar · 👍 Saltar · 🤟 Menú · ✊✊ Volver.',
             style: const TextStyle(
               color: Colors.white70,
               fontSize: 10.0,
@@ -525,12 +525,13 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
   }
 
   Widget _buildRulesList(VrMudraActionRegistry registry) {
+    final activeCount = registry.rules.where((r) => r.enabled).length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text(
-          'COMANDOS eMUDRA REGISTRADOS',
-          style: TextStyle(
+        Text(
+          'COMANDOS eMUDRA ($activeCount ACTIVOS · ÓPTIMO 1D)',
+          style: const TextStyle(
             color: Colors.white60,
             fontSize: 9.5,
             fontWeight: FontWeight.w800,

@@ -131,7 +131,7 @@ class VrMudraWorldTurnDetector {
     final sig = hand.signature;
     final ringContact =
         sig.thumbContact == VrThumbContactChannel.indexTip ||
-        sig.thumbIndexApertureMeters <= 0.036;
+        sig.thumbIndexApertureMeters <= 0.044;
     final outerOpen =
         sig.middle != VrDigitCurlState.folded &&
         sig.ring != VrDigitCurlState.folded;
@@ -224,7 +224,7 @@ class VrMudraWorldTurnDetector {
       _smoothedX = 0.0;
       _smoothedY = 0.0;
     }
-    _graceRemaining = 0.14;
+    _graceRemaining = 0.24;
 
     final rawDx = curX - _anchorX;
     // Camera normalized Y increases downward -> invert so moving hand UP looks UP.

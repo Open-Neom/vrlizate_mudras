@@ -68,13 +68,13 @@ class VrMudraGateState {
 /// movement, grabbing props, or resting hands.
 class VrMudraGate {
   VrMudraGate({
-    this.holdDurationSeconds = 0.60,
+    this.holdDurationSeconds = 0.48,
     this.cooldownSeconds = 1.15,
-    this.dropoutGraceSeconds = 0.14,
-    this.maxHorizontalNormDelta = 0.24,
-    this.maxVerticalNormDelta = 0.24,
-    this.maxDepthDeltaMeters = 0.24,
-    this.maxHeadRelDistanceMeters = 0.24,
+    this.dropoutGraceSeconds = 0.28,
+    this.maxHorizontalNormDelta = 0.30,
+    this.maxVerticalNormDelta = 0.30,
+    this.maxDepthDeltaMeters = 0.28,
+    this.maxHeadRelDistanceMeters = 0.28,
     bool initialArmed = false,
     bool requireGate = true,
   }) : _armed = initialArmed,
@@ -126,10 +126,11 @@ class VrMudraGate {
   bool isHandsStacked({
     required VrMudraHandReading? left,
     required VrMudraHandReading? right,
+    bool requireVerticalStackWhenArmed = false,
   }) {
     if (left == null || right == null) return false;
     if (!left.isTracked || !right.isTracked) return false;
-    if (left.confidence < 0.32 || right.confidence < 0.32) return false;
+    if (left.confidence < 0.30 || right.confidence < 0.30) return false;
 
     // Require relaxed / open hands (not closed double-fists, which map to Back).
     if (left.isFistStance || right.isFistStance) return false;
@@ -142,9 +143,10 @@ class VrMudraGate {
         .abs();
     final normDy = (left.palmCenterNormalized.y - right.palmCenterNormalized.y)
         .abs();
-    // When already armed, require one hand vertically above the other
-    // (`normDy >= 0.045`) so same-level pressed palms cleanly trigger Anjali!
-    final minStackDy = _armed ? 0.045 : 0.0;
+    // Only enforce strict vertical offset when optional Anjali is also active;
+    // in core 1D mode any close overlapping open hands arm/disarm reliably.
+    final enforceVertical = _armed && requireVerticalStackWhenArmed;
+    final minStackDy = enforceVertical ? 0.045 : 0.0;
     final normClose =
         normDx <= maxHorizontalNormDelta &&
         normDy >= minStackDy &&
@@ -154,7 +156,7 @@ class VrMudraGate {
     final headDist = (left.headRelativeMeters - right.headRelativeMeters).length;
     final metricClose =
         headDist <= maxHeadRelDistanceMeters &&
-        (!_armed || headDy >= 0.042);
+        (!enforceVertical || headDy >= 0.042);
 
     return normClose || metricClose;
   }
@@ -163,17 +165,23 @@ class VrMudraGate {
     required VrMudraHandReading? left,
     required VrMudraHandReading? right,
     required double timeSeconds,
+    bool requireVerticalStackWhenArmed = false,
   }) {
     final dt = _lastTimeSeconds == null
         ? 0.033
         : (timeSeconds - _lastTimeSeconds!).clamp(0.005, 0.20);
     _lastTimeSeconds = timeSeconds;
 
-    final stacked = isHandsStacked(left: left, right: right);
+    final stacked = isHandsStacked(
+      left: left,
+      right: right,
+      requireVerticalStackWhenArmed: requireVerticalStackWhenArmed,
+    );
 
     if (!stacked) {
       if (_graceRemaining > 0.0 && _holdAccumSeconds > 0.0) {
         _graceRemaining = math.max(0.0, _graceRemaining - dt);
+        _holdAccumSeconds = math.max(0.0, _holdAccumSeconds - dt * 0.55);
         return VrMudraGateState(
           armed: _armed,
           requireGate: _requireGate,

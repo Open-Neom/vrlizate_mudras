@@ -145,17 +145,17 @@ class VrMudraHandReading {
       isTracked &&
       signature.index != VrDigitCurlState.folded &&
       signature.middle != VrDigitCurlState.folded &&
-      (signature.ring == VrDigitCurlState.folded || ringCurl >= 0.56) &&
-      (signature.little == VrDigitCurlState.folded || pinkyCurl >= 0.56);
+      (signature.ring == VrDigitCurlState.folded || ringCurl >= 0.52) &&
+      (signature.little == VrDigitCurlState.folded || pinkyCurl >= 0.52);
 
   /// True when the hand is clearly pointing with only the index finger
   /// extended (used as the 360-degree directional compass).
   bool get isIndexCompassStance =>
       isTracked &&
       signature.index == VrDigitCurlState.extended &&
-      signature.middle == VrDigitCurlState.folded &&
-      signature.ring == VrDigitCurlState.folded &&
-      signature.little == VrDigitCurlState.folded &&
+      (signature.middle == VrDigitCurlState.folded || middleCurl >= 0.54) &&
+      (signature.ring == VrDigitCurlState.folded || ringCurl >= 0.54) &&
+      (signature.little == VrDigitCurlState.folded || pinkyCurl >= 0.54) &&
       signature.thumbContact != VrThumbContactChannel.indexTip;
 
   /// True when all 4 main fingers are folded into a fist.
@@ -170,8 +170,8 @@ class VrMudraHandReading {
 class VrMudraTopologyReader {
   VrMudraTopologyReader({
     required this.hand,
-    this.curlSmoothingAlpha = 0.48,
-    this.aimSmoothingAlpha = 0.38,
+    this.curlSmoothingAlpha = 0.36,
+    this.aimSmoothingAlpha = 0.36,
   });
 
   final ControllerHand hand;
@@ -179,6 +179,12 @@ class VrMudraTopologyReader {
   final double aimSmoothingAlpha;
 
   final List<double> _smoothedCurls = <double>[0.5, 0.5, 0.5, 0.5, 0.5];
+  // 3-frame rolling raw curl history per digit for median spike rejection.
+  final List<List<double>> _rawHistory = List<List<double>>.generate(
+    5,
+    (_) => <double>[],
+    growable: false,
+  );
   final List<VrDigitCurlState> _digitStates = <VrDigitCurlState>[
     VrDigitCurlState.arched,
     VrDigitCurlState.arched,
@@ -186,14 +192,17 @@ class VrMudraTopologyReader {
     VrDigitCurlState.arched,
     VrDigitCurlState.arched,
   ];
+  VrThumbContactChannel _lastThumbContact = VrThumbContactChannel.none;
   bool _initialized = false;
   double _smoothedAimX = 0.0;
   double _smoothedAimY = 1.0;
 
   void reset() {
     _initialized = false;
+    _lastThumbContact = VrThumbContactChannel.none;
     for (var i = 0; i < 5; i++) {
       _smoothedCurls[i] = 0.5;
+      _rawHistory[i].clear();
       _digitStates[i] = VrDigitCurlState.arched;
     }
     _smoothedAimX = 0.0;
@@ -201,13 +210,14 @@ class VrMudraTopologyReader {
   }
 
   /// Extracts a stabilized [VrMudraHandReading] from MediaPipe 21-point
-  /// normalized landmarks (`0 = wrist`, `4 = thumbTip`, `8/12/16/20 = tips`)
-  /// or falls back gracefully to a coarse [coarsePosture] when 21 points are
-  /// unavailable.
+  /// landmarks (`0 = wrist`, `4 = thumbTip`, `8/12/16/20 = tips`), preferring
+  /// isotropic 3D metric [worldLandmarks21] for curl/angle/contact geometry
+  /// when available so 16:9 camera aspect ratios never distort 1D readings.
   VrMudraHandReading read({
     required bool tracked,
     required double confidence,
     List<vm.Vector3>? landmarks21Normalized,
+    List<vm.Vector3>? worldLandmarks21,
     vm.Vector3? headRelativeMeters,
     double palmDepthMeters = 0.50,
     VrHandPosture coarsePosture = VrHandPosture.unknown,
@@ -227,7 +237,11 @@ class VrMudraTopologyReader {
           -palmDepthMeters,
         );
 
-    if (landmarks21Normalized == null || landmarks21Normalized.length != 21) {
+    final hasNorm21 =
+        landmarks21Normalized != null && landmarks21Normalized.length == 21;
+    final hasWorld21 =
+        worldLandmarks21 != null && worldLandmarks21.length == 21;
+    if (!hasNorm21 && !hasWorld21) {
       return _readFromCoarseFallback(
         confidence: confidence,
         headRel: headRel,
@@ -238,32 +252,41 @@ class VrMudraTopologyReader {
       );
     }
 
-    final pts = landmarks21Normalized;
-    final wrist = pts[0];
-    final middleMcp = pts[9];
-    final palmScale = math.max(0.035, (middleMcp - wrist).length);
+    // Prefer true isotropic 3D metric worldLandmarks for all anatomical curl,
+    // joint bend, thumb contact, and finger-walk differential vectors.
+    final geomPts = hasWorld21 ? worldLandmarks21 : landmarks21Normalized!;
+    final screenPts = hasNorm21 ? landmarks21Normalized : worldLandmarks21!;
+    final geomWrist = geomPts[0];
+    final geomMiddleMcp = geomPts[9];
+    final palmScale = math.max(0.025, (geomMiddleMcp - geomWrist).length);
 
-    final palmCenter =
-        (wrist + pts[5] + pts[9] + pts[13] + pts[17]) * (1.0 / 5.0);
+    final geomPalmCenter =
+        (geomWrist + geomPts[5] + geomPts[9] + geomPts[13] + geomPts[17]) *
+        (1.0 / 5.0);
+    final palmCenter = hasNorm21
+        ? (screenPts[0] +
+                  screenPts[5] +
+                  screenPts[9] +
+                  screenPts[13] +
+                  screenPts[17]) *
+              (1.0 / 5.0)
+        : vm.Vector3(0.5, 0.5, 0.0);
 
     // 1. Scale-invariant continuous curl per digit (0 = fully straight, 1 = folded).
-    final rawThumbCurl = _computeThumbCurl(pts, palmScale);
-    final rawIndexCurl = _computeFingerCurl(pts, 5, 6, 7, 8, palmScale);
-    final rawMiddleCurl = _computeFingerCurl(pts, 9, 10, 11, 12, palmScale);
-    final rawRingCurl = _computeFingerCurl(pts, 13, 14, 15, 16, palmScale);
-    final rawPinkyCurl = _computeFingerCurl(pts, 17, 18, 19, 20, palmScale);
-
     final rawCurls = <double>[
-      rawThumbCurl,
-      rawIndexCurl,
-      rawMiddleCurl,
-      rawRingCurl,
-      rawPinkyCurl,
+      _computeThumbCurl(geomPts, palmScale),
+      _computeFingerCurl(geomPts, 5, 6, 7, 8, palmScale),
+      _computeFingerCurl(geomPts, 9, 10, 11, 12, palmScale),
+      _computeFingerCurl(geomPts, 13, 14, 15, 16, palmScale),
+      _computeFingerCurl(geomPts, 17, 18, 19, 20, palmScale),
     ];
 
     final wasInitialized = _initialized;
     if (!_initialized) {
       for (var i = 0; i < 5; i++) {
+        _rawHistory[i]
+          ..clear()
+          ..add(rawCurls[i]);
         _smoothedCurls[i] = rawCurls[i];
         _digitStates[i] = _classifyInitialCurl(rawCurls[i]);
       }
@@ -271,8 +294,12 @@ class VrMudraTopologyReader {
     } else {
       final a = curlSmoothingAlpha.clamp(0.15, 1.0);
       for (var i = 0; i < 5; i++) {
+        final hist = _rawHistory[i];
+        hist.add(rawCurls[i]);
+        if (hist.length > 3) hist.removeAt(0);
+        final denoised = _medianOfWindow(hist);
         _smoothedCurls[i] =
-            _smoothedCurls[i] + (rawCurls[i] - _smoothedCurls[i]) * a;
+            _smoothedCurls[i] + (denoised - _smoothedCurls[i]) * a;
         _digitStates[i] = _classifyWithHysteresis(
           _smoothedCurls[i],
           _digitStates[i],
@@ -280,13 +307,17 @@ class VrMudraTopologyReader {
       }
     }
 
-    // 2. Scale-invariant thumb contact channel.
-    final thumbTip = pts[4];
+    // 2. Scale-invariant thumb contact channel with Schmitt-trigger hysteresis
+    //    so 👌 OK rings stay rock-solid even at oblique 1D camera angles.
+    final thumbTip = geomPts[4];
     var contact = VrThumbContactChannel.none;
-    var bestContactRatio = 0.34;
+    var bestContactRatio = _lastThumbContact == VrThumbContactChannel.none
+        ? 0.45
+        : 0.53;
     void checkTip(int tipIdx, VrThumbContactChannel channel) {
-      final r = (thumbTip - pts[tipIdx]).length / palmScale;
-      if (r < bestContactRatio) {
+      final r = (thumbTip - geomPts[tipIdx]).length / palmScale;
+      final limit = _lastThumbContact == channel ? 0.53 : 0.45;
+      if (r < limit && r < bestContactRatio) {
         bestContactRatio = r;
         contact = channel;
       }
@@ -297,19 +328,24 @@ class VrMudraTopologyReader {
     checkTip(16, VrThumbContactChannel.ringTip);
     checkTip(20, VrThumbContactChannel.littleTip);
     if (contact == VrThumbContactChannel.none &&
-        (thumbTip - palmCenter).length / palmScale < 0.36) {
+        (thumbTip - geomPalmCenter).length / palmScale < 0.38) {
       contact = VrThumbContactChannel.palmCenter;
     }
+    _lastThumbContact = contact;
 
     // 3. Palm orientation zone & wrist roll.
-    final palmMeta = _estimatePalmZoneAndRoll(pts, palmCenter);
+    final palmMeta = _estimatePalmZoneAndRoll(geomPts, geomPalmCenter);
 
     // 4. Scale-normalized thumb-index aperture in approximate meters (palm ~ 9 cm).
     final apertureMeters =
-        ((thumbTip - pts[8]).length / palmScale * 0.09).clamp(0.0, 0.22);
+        ((thumbTip - geomPts[8]).length / palmScale * 0.09).clamp(0.0, 0.22);
 
     // 5. Index finger directional compass vector (camera-up frame: +X right, +Y up).
-    final idxVecRaw = pts[8] - pts[5];
+    final screenPalmScale = math.max(
+      0.025,
+      (screenPts[9] - screenPts[0]).length,
+    );
+    final idxVecRaw = screenPts[8] - screenPts[5];
     final idxUpVec = vm.Vector3(idxVecRaw.x, -idxVecRaw.y, idxVecRaw.z);
     final idxDir = idxUpVec.length2 > 1e-6
         ? idxUpVec.normalized()
@@ -320,7 +356,7 @@ class VrMudraTopologyReader {
     );
     double targetAimX;
     double targetAimY;
-    if (len2D < palmScale * 0.30) {
+    if (len2D < screenPalmScale * 0.30) {
       // Index finger pointing straight into the screen (foreshortened) => straight forward!
       targetAimX = 0.0;
       targetAimY = 1.0;
@@ -383,8 +419,8 @@ class VrMudraTopologyReader {
       indexPointDirection: idxDir,
       aimSteerX: aimX,
       aimForwardY: aimY,
-      indexRelativeToMcp: (pts[8] - pts[5]) / palmScale,
-      middleRelativeToMcp: (pts[12] - pts[9]) / palmScale,
+      indexRelativeToMcp: (geomPts[8] - geomPts[5]) / palmScale,
+      middleRelativeToMcp: (geomPts[12] - geomPts[9]) / palmScale,
       palmScale: palmScale,
       hasFullLandmarks: true,
     );
@@ -506,6 +542,17 @@ class VrMudraTopologyReader {
     );
   }
 
+  static double _medianOfWindow(List<double> values) {
+    if (values.length == 1) return values[0];
+    if (values.length == 2) return (values[0] + values[1]) * 0.5;
+    final a = values[0];
+    final b = values[1];
+    final c = values[2];
+    if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
+    if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
+    return c;
+  }
+
   /// Blends 3D PIP/DIP joint bend angles with scale-invariant tip-to-wrist
   /// extension ratio so curl readings remain accurate across hand distances.
   static double _computeFingerCurl(
@@ -522,10 +569,10 @@ class VrMudraTopologyReader {
     final dip = pts[dipIdx];
     final tip = pts[tipIdx];
 
-    // Ratio component: tip distance vs palmScale (~1.70+ extended, ~0.85 folded).
+    // Ratio component: tip distance vs palmScale (~1.68+ extended, ~0.88 folded).
     final tipRatio = (tip - wrist).length / palmScale;
     final pipRatio = (pip - wrist).length / palmScale;
-    final ratioExtension = ((tipRatio - 0.85) / 0.85).clamp(0.0, 1.0);
+    final ratioExtension = ((tipRatio - 0.88) / 0.80).clamp(0.0, 1.0);
     final tipBeyondPip = tipRatio < pipRatio * 0.98 ? 0.25 : 0.0;
     final ratioCurl = (1.0 - ratioExtension + tipBeyondPip).clamp(0.0, 1.0);
 
@@ -548,8 +595,8 @@ class VrMudraTopologyReader {
     final spreadPinky = (tip - pinkyMcp).length / palmScale;
     final spreadIndex = (tip - indexMcp).length / palmScale;
     final spreadScore =
-        (((spreadPinky - 0.68) / 0.62).clamp(0.0, 1.0) * 0.65 +
-                ((spreadIndex - 0.30) / 0.42).clamp(0.0, 1.0) * 0.35)
+        (((spreadPinky - 0.56) / 0.58).clamp(0.0, 1.0) * 0.65 +
+                ((spreadIndex - 0.28) / 0.40).clamp(0.0, 1.0) * 0.35)
             .clamp(0.0, 1.0);
     final angleCurl =
         (_segmentBendCurl(cmc, mcp, ip) * 0.45 +
@@ -571,28 +618,29 @@ class VrMudraTopologyReader {
   }
 
   static VrDigitCurlState _classifyInitialCurl(double curl) {
-    if (curl <= 0.33) return VrDigitCurlState.extended;
-    if (curl >= 0.63) return VrDigitCurlState.folded;
+    if (curl <= 0.41) return VrDigitCurlState.extended;
+    if (curl >= 0.56) return VrDigitCurlState.folded;
     return VrDigitCurlState.arched;
   }
 
-  /// Schmitt-trigger hysteresis prevents rapid chatter near curl boundaries.
+  /// Binary-crisp Schmitt-trigger hysteresis prevents chatter near boundaries
+  /// while shrinking the ambiguous arched band so 1D gestures lock cleanly.
   static VrDigitCurlState _classifyWithHysteresis(
     double curl,
     VrDigitCurlState previous,
   ) {
     switch (previous) {
       case VrDigitCurlState.extended:
-        if (curl >= 0.66) return VrDigitCurlState.folded;
-        if (curl >= 0.38) return VrDigitCurlState.arched;
+        if (curl >= 0.57) return VrDigitCurlState.folded;
+        if (curl >= 0.48) return VrDigitCurlState.arched;
         return VrDigitCurlState.extended;
       case VrDigitCurlState.arched:
-        if (curl <= 0.29) return VrDigitCurlState.extended;
-        if (curl >= 0.66) return VrDigitCurlState.folded;
+        if (curl <= 0.39) return VrDigitCurlState.extended;
+        if (curl >= 0.56) return VrDigitCurlState.folded;
         return VrDigitCurlState.arched;
       case VrDigitCurlState.folded:
-        if (curl <= 0.29) return VrDigitCurlState.extended;
-        if (curl <= 0.58) return VrDigitCurlState.arched;
+        if (curl <= 0.39) return VrDigitCurlState.extended;
+        if (curl <= 0.48) return VrDigitCurlState.arched;
         return VrDigitCurlState.folded;
     }
   }

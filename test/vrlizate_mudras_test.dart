@@ -454,37 +454,50 @@ void main() {
   });
 
   group('VrMudraCommandEngine — Gate, Commands & Live Recorder', () {
-    test('ignores mudras while standby, executes Shaka Recenter once armed, and fires recorded custom mudra', () {
+    test('ignores mudras while standby, executes core Agni Menu once armed, and fires recorded custom mudra', () {
       final engine = VrMudraCommandEngine();
-      final shakaInput = VrMudraHandInput(
+      // Default catalog enables only the 4 minimal orthogonal core rules!
+      final enabledIds = engine.registry.rules
+          .where((r) => r.enabled)
+          .map((r) => r.id)
+          .toSet();
+      expect(enabledIds, <String>{
+        VrStandardMudraCatalog.idVajraBack,
+        VrStandardMudraCatalog.idGyanConfirm,
+        VrStandardMudraCatalog.idAgniMenu,
+        VrStandardMudraCatalog.idMerudandaJump,
+      });
+
+      // Agni (Index + Pinky horns, thumb folded -> thumb-agnostic!)
+      final agniInput = VrMudraHandInput(
         tracked: true,
         confidence: 0.95,
         landmarks21Normalized: _buildHandLandmarks(
           hand: ControllerHand.right,
-          thumbExt: true,
+          indexExt: true,
           pinkyExt: true,
         ),
       );
 
-      // While standby (not armed), Shaka must NOT trigger.
+      // While standby (not armed), Agni must NOT trigger.
       for (var i = 0; i < 30; i++) {
-        final st = engine.update(rightInput: shakaInput, timeSeconds: i * 0.04);
+        final st = engine.update(rightInput: agniInput, timeSeconds: i * 0.04);
         expect(st.isArmed, isFalse);
         expect(st.triggeredEvent, isNull);
       }
 
-      // Arm via stacked hands or toggle -> Shaka commits recenter!
+      // Arm via stacked hands or toggle -> Agni commits toggleMenu!
       engine.setArmed(true, nowSeconds: 2.0);
       VrMudraCommandEvent? fired;
-      for (var i = 0; i < 25; i++) {
+      for (var i = 0; i < 20; i++) {
         final st = engine.update(
-          rightInput: shakaInput,
+          rightInput: agniInput,
           timeSeconds: 2.1 + i * 0.04,
         );
         if (st.triggeredEvent != null) fired = st.triggeredEvent;
       }
       expect(fired, isNotNull);
-      expect(fired!.action, VrMudraSemanticAction.recenterView);
+      expect(fired!.action, VrMudraSemanticAction.toggleMenu);
 
       // Record a custom mudra (Index + Ring + Pinky extended) -> bound to Jump!
       final customInput = VrMudraHandInput(
@@ -497,9 +510,9 @@ void main() {
           pinkyExt: true,
         ),
       );
-      // Settle reader onto new custom posture (3 frames for EMA smoothing).
+      // Settle reader onto new custom posture (median + EMA smoothing).
       late VrMudraFrameState settled;
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 8; i++) {
         settled = engine.update(
           rightInput: customInput,
           timeSeconds: 4.0 + i * 0.04,
@@ -525,6 +538,58 @@ void main() {
       expect(customFired, isNotNull);
       expect(customFired!.ruleId, recorded.id);
       expect(customFired.action, VrMudraSemanticAction.jump);
+    });
+
+    test('worldLandmarks21 resist 16:9 distortion and 1D anti-noise survives spike & brief dropout', () {
+      final engine = VrMudraCommandEngine();
+      engine.setArmed(true, nowSeconds: 0.0);
+
+      // True isotropic 3D Thumbs-Up world landmarks, paired with distorted 2D normalized coords.
+      final cleanWorldThumbUp = _buildHandLandmarks(
+        hand: ControllerHand.right,
+        thumbExt: true,
+      );
+      final distortedNorm = cleanWorldThumbUp
+          .map((p) => vm.Vector3(p.x * 0.52, p.y * 1.45, p.z))
+          .toList();
+
+      final thumbUpInput = VrMudraHandInput(
+        tracked: true,
+        confidence: 0.92,
+        landmarks21Normalized: distortedNorm,
+        worldLandmarks21: cleanWorldThumbUp,
+      );
+      final singleFrameNoiseSpike = VrMudraHandInput(
+        tracked: true,
+        confidence: 0.90,
+        landmarks21Normalized: distortedNorm,
+        worldLandmarks21: _buildHandLandmarks(
+          hand: ControllerHand.right,
+          thumbExt: true,
+          indexExt: true,
+          middleExt: true,
+          ringExt: true,
+          pinkyExt: true,
+        ),
+      );
+
+      VrMudraCommandEvent? fired;
+      for (var i = 0; i < 16; i++) {
+        final t = 0.1 + i * 0.04;
+        // Inject a 1-frame outlier spike at frame 4 and a 2-frame hand dropout at frames 6..7!
+        final VrMudraHandInput? frameInput;
+        if (i == 4) {
+          frameInput = singleFrameNoiseSpike;
+        } else if (i == 6 || i == 7) {
+          frameInput = null;
+        } else {
+          frameInput = thumbUpInput;
+        }
+        final st = engine.update(rightInput: frameInput, timeSeconds: t);
+        if (st.triggeredEvent != null) fired = st.triggeredEvent;
+      }
+      expect(fired, isNotNull);
+      expect(fired!.action, VrMudraSemanticAction.jump);
     });
 
     test('Chakra-Turn rotates world via left OK ring + right hand sweep without misfiring Confirm', () {
@@ -577,8 +642,9 @@ void main() {
       expect(last.worldTurn.cumulativeYawRadians, greaterThan(0.30));
     });
 
-    test('Anjali pressed palms at same height triggers anjaliGreet without disarming Dhyana Gate', () {
+    test('opt-in Anjali pressed palms at same height triggers anjaliGreet without disarming Dhyana Gate', () {
       final engine = VrMudraCommandEngine();
+      engine.registry.setRuleEnabled(VrStandardMudraCatalog.idAnjaliGreet, true);
       engine.setArmed(true, nowSeconds: 0.0);
 
       final leftPalm = VrMudraHandInput(

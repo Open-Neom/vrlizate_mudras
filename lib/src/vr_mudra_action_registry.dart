@@ -177,11 +177,11 @@ abstract final class VrStandardMudraCatalog {
 
   static const VrMudraRule anjaliRule = VrMudraRule(
     id: idAnjaliGreet,
-    nameEs: 'Anjali · Namaste',
+    nameEs: 'Anjali · Namaste (Opcional)',
     shortLabelEs: 'Saludo Namaste',
     emoji: '🙏',
     descriptionEs:
-        'Une ambas palmas abiertas a la misma altura frente al pecho por 0.65 s para saludar NPCs o activar aura.',
+        'Opcional 2D/3D: une ambas palmas abiertas a la misma altura frente al pecho por 0.65 s.',
     action: VrMudraSemanticAction.anjaliGreet,
     leftPattern: VrMudraHandPattern(
       index: VrMudraDigitFilter.extended,
@@ -198,15 +198,16 @@ abstract final class VrStandardMudraCatalog {
     holdDuration: Duration(milliseconds: 650),
     cooldown: Duration(milliseconds: 1400),
     priority: 28,
+    enabled: false,
   );
 
   static const VrMudraRule hakiniRule = VrMudraRule(
     id: idHakiniItzli,
-    nameEs: 'Hakini · Esfera Itzli',
+    nameEs: 'Hakini · Esfera Itzli (Opcional)',
     shortLabelEs: 'Invocar Itzli',
     emoji: '🤲',
     descriptionEs:
-        'Enfrenta ambas manos con dedos arqueados formando una esfera por 0.65 s para despertar a Itzli / SAIA.',
+        'Opcional 2D/3D: enfrenta ambas manos con dedos arqueados formando una esfera por 0.65 s.',
     action: VrMudraSemanticAction.hakiniInvokeItzli,
     leftPattern: VrMudraHandPattern(
       index: VrMudraDigitFilter.arched,
@@ -221,17 +222,27 @@ abstract final class VrStandardMudraCatalog {
     holdDuration: Duration(milliseconds: 650),
     cooldown: Duration(milliseconds: 1500),
     priority: 26,
+    enabled: false,
   );
 
+  /// Minimal orthogonal default catalog for single-camera 1D reliability:
+  /// - **4 Core Discrete Rules Enabled by Default** (all pairwise separated by
+  ///   >= 2 fingers or a disjoint geometric channel — zero Hamming-1 collisions!):
+  ///   1. `✊✊ Vajra` (Back / Exit — bimanual closed fists)
+  ///   2. `👌 Gyan` (Confirm — thumb-index contact ring)
+  ///   3. `🤟 Agni` (Menu — thumb-agnostic Index + Pinky horns)
+  ///   4. `👍 Shikhara` (Jump — Thumb extended, 4 fingers closed)
+  /// - **4 Optional / Advanced Rules Disabled by Default** (toggleable in UI
+  ///   for multi-camera 2D/3D setups): `🤙 Shaka`, `✋ Abhaya`, `🙏 Anjali`, `🤲 Hakini`.
   static List<VrMudraRule> defaults() => <VrMudraRule>[
-    // Priority 30: Bimanual Double Fist (Vajra) -> Back / Exit experience
+    // CORE 1 (Prio 30): Bimanual Double Fist (Vajra) -> Back / Exit experience
     const VrMudraRule(
       id: idVajraBack,
       nameEs: 'Vajra · Doble Puño',
       shortLabelEs: 'Volver / Salir',
       emoji: '✊✊',
       descriptionEs:
-          'Cierra ambas manos en puño por 0.9 s para volver atrás o salir de la experiencia.',
+          'Cierra ambas manos en puño por 0.75 s para volver atrás o salir.',
       action: VrMudraSemanticAction.backExit,
       leftPattern: VrMudraHandPattern(
         index: VrMudraDigitFilter.folded,
@@ -245,62 +256,83 @@ abstract final class VrStandardMudraCatalog {
         ring: VrMudraDigitFilter.folded,
         little: VrMudraDigitFilter.folded,
       ),
-      holdDuration: Duration(milliseconds: 900),
-      cooldown: Duration(milliseconds: 1600),
+      holdDuration: Duration(milliseconds: 750),
+      cooldown: Duration(milliseconds: 1500),
       priority: 30,
     ),
 
-    // Priority 22: Gyan (OK ring: Thumb+Index contact, M/R/P extended) -> Confirm
+    // CORE 2 (Prio 22): Gyan (OK ring: Thumb+Index contact, M/R open) -> Confirm
     const VrMudraRule(
       id: idGyanConfirm,
       nameEs: 'Gyan · Anillo OK',
       shortLabelEs: 'Confirmar',
       emoji: '👌',
       descriptionEs:
-          'Une pulgar e índice formando un círculo con los otros 3 dedos abiertos para confirmar.',
+          'Une pulgar e índice formando un círculo con medio y anular abiertos (0.38 s).',
       action: VrMudraSemanticAction.confirmSelect,
       rightPattern: VrMudraHandPattern(
-        middle: VrMudraDigitFilter.extended,
-        ring: VrMudraDigitFilter.extended,
-        little: VrMudraDigitFilter.extendedOrArched,
+        middle: VrMudraDigitFilter.extendedOrArched,
+        ring: VrMudraDigitFilter.extendedOrArched,
         thumbContact: VrThumbContactChannel.indexTip,
       ),
       matchEitherHand: true,
-      holdDuration: Duration(milliseconds: 420),
-      cooldown: Duration(milliseconds: 900),
+      holdDuration: Duration(milliseconds: 380),
+      cooldown: Duration(milliseconds: 850),
       priority: 22,
     ),
 
-    // Priority 20: Agni / ILY (Thumb + Index + Pinky extended, M/R folded) -> Menu
+    // CORE 3 (Prio 20): Agni / Horns (Index + Pinky extended, M/R folded, thumb agnostic!) -> Menu
     const VrMudraRule(
       id: idAgniMenu,
       nameEs: 'Agni · Mano Menú',
       shortLabelEs: 'Menú VR',
       emoji: '🤟',
       descriptionEs:
-          'Extiende pulgar, índice y meñique (medio y anular cerrados) por 0.65 s para abrir el Menú.',
+          'Levanta índice y meñique (medio y anular cerrados, pulgar libre) por 0.55 s para Menú.',
       action: VrMudraSemanticAction.toggleMenu,
       rightPattern: VrMudraHandPattern(
-        thumb: VrMudraDigitFilter.extended,
         index: VrMudraDigitFilter.extended,
         middle: VrMudraDigitFilter.folded,
         ring: VrMudraDigitFilter.folded,
         little: VrMudraDigitFilter.extended,
       ),
       matchEitherHand: true,
-      holdDuration: Duration(milliseconds: 650),
-      cooldown: Duration(milliseconds: 1400),
+      holdDuration: Duration(milliseconds: 550),
+      cooldown: Duration(milliseconds: 1300),
       priority: 20,
     ),
 
-    // Priority 18: Shaka / Vayu (Thumb + Pinky extended, I/M/R folded) -> Recenter
+    // CORE 4 (Prio 16): Shikhara / Merudanda (Thumb extended, all 4 fingers folded) -> Jump
+    const VrMudraRule(
+      id: idMerudandaJump,
+      nameEs: 'Shikhara · Pulgar Arriba',
+      shortLabelEs: 'Saltar',
+      emoji: '👍',
+      descriptionEs:
+          'Pulgar arriba con los 4 dedos cerrados por 0.35 s para saltar.',
+      action: VrMudraSemanticAction.jump,
+      rightPattern: VrMudraHandPattern(
+        thumb: VrMudraDigitFilter.extended,
+        index: VrMudraDigitFilter.folded,
+        middle: VrMudraDigitFilter.folded,
+        ring: VrMudraDigitFilter.folded,
+        little: VrMudraDigitFilter.folded,
+        requireNoThumbContact: true,
+      ),
+      matchEitherHand: true,
+      holdDuration: Duration(milliseconds: 350),
+      cooldown: Duration(milliseconds: 900),
+      priority: 16,
+    ),
+
+    // OPTIONAL (disabled by default in 1D — Hamming-1 with 👍 and 🤟)
     const VrMudraRule(
       id: idShakaRecenter,
-      nameEs: 'Vayu · Shaka',
+      nameEs: 'Vayu · Shaka (Opcional)',
       shortLabelEs: 'Recentrar',
       emoji: '🤙',
       descriptionEs:
-          'Extiende pulgar y meñique (índice, medio y anular cerrados) por 0.65 s para recentrar horizonte.',
+          'Opcional 2D/3D: pulgar y meñique extendidos (índice, medio y anular cerrados) por 0.65 s.',
       action: VrMudraSemanticAction.recenterView,
       rightPattern: VrMudraHandPattern(
         thumb: VrMudraDigitFilter.extended,
@@ -313,38 +345,17 @@ abstract final class VrStandardMudraCatalog {
       holdDuration: Duration(milliseconds: 650),
       cooldown: Duration(milliseconds: 1300),
       priority: 18,
+      enabled: false,
     ),
 
-    // Priority 16: Merudanda (Thumb extended, all 4 fingers folded) -> Jump
-    const VrMudraRule(
-      id: idMerudandaJump,
-      nameEs: 'Merudanda · Pulgar Arriba',
-      shortLabelEs: 'Saltar',
-      emoji: '👍',
-      descriptionEs:
-          'Pulgar extendido con los 4 dedos cerrados por 0.40 s para saltar en el mundo VR.',
-      action: VrMudraSemanticAction.jump,
-      rightPattern: VrMudraHandPattern(
-        thumb: VrMudraDigitFilter.extended,
-        index: VrMudraDigitFilter.folded,
-        middle: VrMudraDigitFilter.folded,
-        ring: VrMudraDigitFilter.folded,
-        little: VrMudraDigitFilter.folded,
-      ),
-      matchEitherHand: true,
-      holdDuration: Duration(milliseconds: 400),
-      cooldown: Duration(milliseconds: 950),
-      priority: 16,
-    ),
-
-    // Priority 12: Abhaya (All 5 digits extended, open palm) -> Brake + Passthrough
+    // OPTIONAL (disabled by default in 1D so relaxed open palms never misfire)
     const VrMudraRule(
       id: idAbhayaPassthrough,
-      nameEs: 'Abhaya · Palma Abierta',
+      nameEs: 'Abhaya · Palma Abierta (Opcional)',
       shortLabelEs: 'Vista Real',
       emoji: '✋',
       descriptionEs:
-          'Palma abierta con los 5 dedos extendidos: frena al instante y sostenida 0.90 s alterna Vista Real.',
+          'Opcional: palma abierta 5 dedos por 0.90 s alterna Vista Real (siempre frena al caminar).',
       action: VrMudraSemanticAction.togglePassthrough,
       rightPattern: VrMudraHandPattern(
         thumb: VrMudraDigitFilter.extended,
@@ -358,7 +369,12 @@ abstract final class VrStandardMudraCatalog {
       holdDuration: Duration(milliseconds: 900),
       cooldown: Duration(milliseconds: 1700),
       priority: 12,
+      enabled: false,
     ),
+
+    // OPTIONAL bimanual mystical rules (spatial proximity checked in command engine)
+    anjaliRule,
+    hakiniRule,
   ];
 }
 
@@ -400,6 +416,22 @@ class VrMudraActionRegistry extends ChangeNotifier {
     if (idx < 0 || _rules[idx].enabled == enabled) return;
     _rules[idx] = _rules[idx].copyWith(enabled: enabled);
     notifyListeners();
+  }
+
+  /// Returns whether a rule with [id] exists and is currently enabled.
+  bool isRuleEnabled(String id) {
+    for (final r in _rules) {
+      if (r.id == id) return r.enabled;
+    }
+    return false;
+  }
+
+  /// Returns the rule matching [id], or `null` if not registered.
+  VrMudraRule? ruleById(String id) {
+    for (final r in _rules) {
+      if (r.id == id) return r;
+    }
+    return null;
   }
 
   void resetToDefaults() {
@@ -458,6 +490,12 @@ class VrMudraActionRegistry extends ChangeNotifier {
     VrMudraRule? winner;
     var bestScore = -1;
     for (final rule in _rules) {
+      // Spatial bimanual rules (Anjali & Hakini) require palm proximity checks
+      // evaluated by VrMudraCommandEngine._matchGeometricBimanualRule.
+      if (rule.id == VrStandardMudraCatalog.idAnjaliGreet ||
+          rule.id == VrStandardMudraCatalog.idHakiniItzli) {
+        continue;
+      }
       if (!rule.matches(
         left: left,
         right: right,
