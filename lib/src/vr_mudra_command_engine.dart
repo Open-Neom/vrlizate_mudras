@@ -5,6 +5,8 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vrlizate/vrlizate.dart'
     show
         ControllerHand,
+        VrCompactMudraSample,
+        VrEMudraCameraRole,
         VrGamepadStick,
         VrHandPosture,
         VrInputEvent,
@@ -14,6 +16,7 @@ import 'package:vrlizate/vrlizate.dart'
 import 'vr_mudra_action_registry.dart';
 import 'vr_mudra_finger_walk_detector.dart';
 import 'vr_mudra_gate.dart';
+import 'vr_mudra_multiview_fusion.dart';
 import 'vr_mudra_topology_reader.dart';
 import 'vr_mudra_world_turn_detector.dart';
 
@@ -116,6 +119,7 @@ class VrMudraHandInput {
     this.coarsePosture = VrHandPosture.unknown,
     this.coarseOpenness = 0.5,
     this.coarsePinching = false,
+    this.remoteObservations = const <VrCompactMudraSample>[],
   });
 
   final bool tracked;
@@ -126,6 +130,10 @@ class VrMudraHandInput {
   final VrHandPosture coarsePosture;
   final double coarseOpenness;
   final bool coarsePinching;
+
+  /// Optional compact edge-computed observations from complementary remote
+  /// cameras (`C3` Joystick upward palmar camera and/or `C_PC` Desktop Faro).
+  final List<VrCompactMudraSample> remoteObservations;
 }
 
 /// Complete immutable per-frame output of [VrMudraCommandEngine], ready for
@@ -138,6 +146,8 @@ class VrMudraFrameState {
     required this.right,
     required this.walk,
     this.worldTurn = VrMudraWorldTurnUpdate.idle,
+    this.topology = VrMudraTrackingTopology.none,
+    this.activeCameras = const <VrEMudraCameraRole>{},
     this.chargingRule,
     this.chargingProgress = 0.0,
     this.triggeredEvent,
@@ -151,6 +161,8 @@ class VrMudraFrameState {
     right: VrMudraHandReading.untracked(ControllerHand.right),
     walk: VrMudraWalkUpdate.idle,
     worldTurn: VrMudraWorldTurnUpdate.idle,
+    topology: VrMudraTrackingTopology.none,
+    activeCameras: const <VrEMudraCameraRole>{},
   );
 
   final VrMudraGateState gate;
@@ -160,6 +172,12 @@ class VrMudraFrameState {
 
   /// Real-time Chakra-Turn bimanual world rotation ("Joystick de Mirar").
   final VrMudraWorldTurnUpdate worldTurn;
+
+  /// Active 1D / 2D / 3D multi-camera topology driving this frame's eMudra reading.
+  final VrMudraTrackingTopology topology;
+
+  /// Specific camera roles contributing valid hand observations this frame.
+  final Set<VrEMudraCameraRole> activeCameras;
 
   /// Rule currently charging its hold timer (when armed & matched).
   final VrMudraRule? chargingRule;
@@ -231,7 +249,9 @@ class VrMudraCommandEngine {
        fingerWalk = fingerWalk ?? VrMudraFingerWalkDetector(),
        worldTurn = worldTurn ?? VrMudraWorldTurnDetector(),
        _leftReader = VrMudraTopologyReader(hand: ControllerHand.left),
-       _rightReader = VrMudraTopologyReader(hand: ControllerHand.right);
+       _rightReader = VrMudraTopologyReader(hand: ControllerHand.right),
+       _leftMultiView = VrMultiViewMudraFusion(hand: ControllerHand.left),
+       _rightMultiView = VrMultiViewMudraFusion(hand: ControllerHand.right);
 
   final VrMudraActionRegistry registry;
   final VrMudraGate gate;
@@ -241,6 +261,8 @@ class VrMudraCommandEngine {
 
   final VrMudraTopologyReader _leftReader;
   final VrMudraTopologyReader _rightReader;
+  final VrMultiViewMudraFusion _leftMultiView;
+  final VrMultiViewMudraFusion _rightMultiView;
 
   /// Reactive latest snapshot for HUDs and interactive catalog panels.
   final ValueNotifier<VrMudraFrameState> stateNotifier =
@@ -272,6 +294,8 @@ class VrMudraCommandEngine {
   void reset() {
     _leftReader.reset();
     _rightReader.reset();
+    _leftMultiView.reset();
+    _rightMultiView.reset();
     gate.reset();
     fingerWalk.reset();
     worldTurn.reset();
@@ -343,31 +367,87 @@ class VrMudraCommandEngine {
         : (timeSeconds - _lastTimeSeconds!).clamp(0.005, 0.20);
     _lastTimeSeconds = timeSeconds;
 
-    final left = leftInput != null
-        ? _leftReader.read(
-            tracked: leftInput.tracked,
-            confidence: leftInput.confidence,
-            landmarks21Normalized: leftInput.landmarks21Normalized,
-            headRelativeMeters: leftInput.headRelativeMeters,
-            palmDepthMeters: leftInput.palmDepthMeters,
-            coarsePosture: leftInput.coarsePosture,
-            coarseOpenness: leftInput.coarseOpenness,
-            coarsePinching: leftInput.coarsePinching,
-          )
-        : VrMudraHandReading.untracked(ControllerHand.left);
+    final activeCameras = <VrEMudraCameraRole>{};
 
-    final right = rightInput != null
-        ? _rightReader.read(
-            tracked: rightInput.tracked,
-            confidence: rightInput.confidence,
-            landmarks21Normalized: rightInput.landmarks21Normalized,
-            headRelativeMeters: rightInput.headRelativeMeters,
-            palmDepthMeters: rightInput.palmDepthMeters,
-            coarsePosture: rightInput.coarsePosture,
-            coarseOpenness: rightInput.coarseOpenness,
-            coarsePinching: rightInput.coarsePinching,
-          )
-        : VrMudraHandReading.untracked(ControllerHand.right);
+    VrMudraHandReading resolveHand(
+      ControllerHand hand,
+      VrMudraHandInput? input,
+      VrMudraTopologyReader singleReader,
+      VrMultiViewMudraFusion multiView,
+    ) {
+      if (input == null) {
+        singleReader.reset();
+        multiView.reset();
+        return VrMudraHandReading.untracked(hand);
+      }
+
+      final hasLocal21 =
+          input.tracked &&
+          input.confidence >= 0.28 &&
+          input.landmarks21Normalized != null &&
+          input.landmarks21Normalized!.length == 21;
+      final remote = input.remoteObservations
+          .where((o) => o.confidence >= 0.25)
+          .toList(growable: false);
+
+      for (final o in remote) {
+        activeCameras.add(o.cameraRole);
+      }
+      if (hasLocal21) {
+        activeCameras.add(VrEMudraCameraRole.visorUltraWide);
+      } else if (input.tracked && input.confidence >= 0.28 && remote.isEmpty) {
+        activeCameras.add(VrEMudraCameraRole.visorUltraWide);
+      }
+
+      // Multi-view path (`2D` Visor+Joystick, `2D` Visor+PC, `3D` Tri-Camera,
+      // or remote-only seamless handoff when Visor loses sight!).
+      if (remote.isNotEmpty) {
+        final merged = <VrCompactMudraSample>[...remote];
+        if (hasLocal21) {
+          merged.add(
+            VrCompactMudraSample.fromLandmarks21(
+              hand: hand,
+              cameraRole: VrEMudraCameraRole.visorUltraWide,
+              landmarks21Normalized: input.landmarks21Normalized!,
+              confidence: input.confidence,
+              palmDepthMeters: input.palmDepthMeters,
+            ),
+          );
+        }
+        return multiView.fuse(
+          observations: merged,
+          headRelativeMetersOverride: input.headRelativeMeters,
+        );
+      }
+
+      // Pure 1D Visor path (single smartphone, full 21-pt landmarks or fallback).
+      multiView.reset();
+      return singleReader.read(
+        tracked: input.tracked,
+        confidence: input.confidence,
+        landmarks21Normalized: input.landmarks21Normalized,
+        headRelativeMeters: input.headRelativeMeters,
+        palmDepthMeters: input.palmDepthMeters,
+        coarsePosture: input.coarsePosture,
+        coarseOpenness: input.coarseOpenness,
+        coarsePinching: input.coarsePinching,
+      );
+    }
+
+    final left = resolveHand(
+      ControllerHand.left,
+      leftInput,
+      _leftReader,
+      _leftMultiView,
+    );
+    final right = resolveHand(
+      ControllerHand.right,
+      rightInput,
+      _rightReader,
+      _rightMultiView,
+    );
+    final topology = VrMudraTrackingTopology.fromCameras(activeCameras);
+    final camerasImmutable = Set<VrEMudraCameraRole>.unmodifiable(activeCameras);
 
     // 1. Always evaluate Dhyana Stacked-Hands Activation Gate first.
     final gateState = suppressed
@@ -407,6 +487,8 @@ class VrMudraCommandEngine {
         right: right,
         walk: VrMudraWalkUpdate.idle,
         worldTurn: VrMudraWorldTurnUpdate.idle,
+        topology: topology,
+        activeCameras: camerasImmutable,
         lastTriggeredBanner: _lastBanner,
         lastTriggeredTimestampSeconds: _lastBannerTime,
       );
@@ -529,6 +611,8 @@ class VrMudraCommandEngine {
       right: right,
       walk: walkUpdate,
       worldTurn: worldTurnUpdate,
+      topology: topology,
+      activeCameras: camerasImmutable,
       chargingRule: activeChargingRule,
       chargingProgress: activeProgress,
       triggeredEvent: triggered,

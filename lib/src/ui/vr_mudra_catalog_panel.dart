@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:vrlizate/vrlizate.dart' show VrDigitCurlState;
+import 'package:vrlizate/vrlizate.dart'
+    show VrDigitCurlState, VrEMudraCameraRole;
 
 import '../vr_mudra_action_registry.dart';
 import '../vr_mudra_combinatorics.dart';
 import '../vr_mudra_command_engine.dart';
 import '../vr_mudra_finger_walk_detector.dart';
+import '../vr_mudra_multiview_fusion.dart';
 import '../vr_mudra_topology_reader.dart';
 
 /// Interactive **Lector & Catálogo de eMudras** panel.
@@ -133,11 +135,11 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
             ),
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
+                const Text(
                   'Lector Interfaz eMudras',
                   style: TextStyle(
                     color: Colors.white,
@@ -146,9 +148,21 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
                   ),
                 ),
                 Text(
-                  '${VrMudraCombinatorics.singleHandCurlSpace} posturas/mano · '
-                  '${VrMudraCombinatorics.bimanualCurlSpace} bimanuales',
-                  style: TextStyle(color: Colors.white54, fontSize: 10),
+                  state.topology != VrMudraTrackingTopology.none
+                      ? '${state.topology.labelEs} · ${VrMudraCombinatorics.singleHandCurlSpace} posturas/mano'
+                      : '${VrMudraCombinatorics.singleHandCurlSpace} posturas/mano · '
+                            '${VrMudraCombinatorics.bimanualCurlSpace} bimanuales',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: state.topology.isMultiView
+                        ? const Color(0xFF6EE7B7)
+                        : Colors.white54,
+                    fontSize: 10,
+                    fontWeight: state.topology.isMultiView
+                        ? FontWeight.w700
+                        : FontWeight.w400,
+                  ),
                 ),
               ],
             ),
@@ -227,17 +241,42 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Text(
-                'LECTURA EN VIVO (5 DEDOS × 3 ESTADOS: E · A · F)',
-                style: TextStyle(
-                  color: Color(0xFF7DD3FC),
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.6,
+              const Expanded(
+                child: Text(
+                  'LECTURA EN VIVO (5 DEDOS · 1D / 2D / 3D)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xFF7DD3FC),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                  ),
                 ),
               ),
-              const Spacer(),
-              if (state.gate.holdProgress > 0.01)
+              const SizedBox(width: 4),
+              _CamRoleDot(
+                label: 'C1',
+                active: state.activeCameras.contains(
+                  VrEMudraCameraRole.visorUltraWide,
+                ),
+              ),
+              const SizedBox(width: 3),
+              _CamRoleDot(
+                label: 'C3',
+                active: state.activeCameras.contains(
+                  VrEMudraCameraRole.joystickUpward,
+                ),
+              ),
+              const SizedBox(width: 3),
+              _CamRoleDot(
+                label: 'PC',
+                active: state.activeCameras.contains(
+                  VrEMudraCameraRole.desktopFaro,
+                ),
+              ),
+              if (state.gate.holdProgress > 0.01) ...<Widget>[
+                const SizedBox(width: 6),
                 Text(
                   '🙌 ${(state.gate.holdProgress * 100).round()}%',
                   style: const TextStyle(
@@ -246,6 +285,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -695,6 +735,35 @@ class _DigitBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _CamRoleDot extends StatelessWidget {
+  const _CamRoleDot({required this.label, required this.active});
+
+  final String label;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: active ? const Color(0x3334D399) : Colors.white10,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: active ? const Color(0xFF34D399) : Colors.white12,
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: active ? const Color(0xFF6EE7B7) : Colors.white38,
+          fontSize: 8.2,
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }

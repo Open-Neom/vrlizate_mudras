@@ -1,0 +1,373 @@
+import 'dart:math' as math;
+
+import 'package:vector_math/vector_math.dart' as vm;
+import 'package:vrlizate/vrlizate.dart'
+    show
+        ControllerHand,
+        VrCompactMudraSample,
+        VrDigitCurlState,
+        VrEMudraCameraRole,
+        VrHandMudraSignature,
+        VrPalmOrientationZone,
+        VrThumbContactChannel;
+
+import 'vr_mudra_topology_reader.dart';
+
+/// Active multi-device vision topology currently powering eMudra recognition.
+enum VrMudraTrackingTopology {
+  none(shortTag: '—', labelEs: 'Sin cámara activa'),
+  oneDeviceVisor(shortTag: '1D', labelEs: '1D · Visor'),
+  twoDeviceVisorJoystick(shortTag: '2D', labelEs: '2D · Visor + Mando'),
+  twoDeviceVisorDesktop(shortTag: '2D', labelEs: '2D · Visor + PC Faro'),
+  threeDeviceTriCamera(shortTag: '3D', labelEs: '3D · Tri-Cámara'),
+  joystickOnly(shortTag: '2D', labelEs: '2D · Cámara Mando'),
+  desktopOnly(shortTag: '2D', labelEs: '2D · PC Faro');
+
+  const VrMudraTrackingTopology({
+    required this.shortTag,
+    required this.labelEs,
+  });
+
+  final String shortTag;
+  final String labelEs;
+
+  bool get isMultiView =>
+      this == twoDeviceVisorJoystick ||
+      this == twoDeviceVisorDesktop ||
+      this == threeDeviceTriCamera;
+
+  /// Resolves the canonical `1D / 2D / 3D` topology from the active camera set.
+  static VrMudraTrackingTopology fromCameras(
+    Set<VrEMudraCameraRole> cameras,
+  ) {
+    final hasVisor = cameras.contains(VrEMudraCameraRole.visorUltraWide);
+    final hasJoy = cameras.contains(VrEMudraCameraRole.joystickUpward);
+    final hasPc = cameras.contains(VrEMudraCameraRole.desktopFaro);
+    if (hasVisor && hasJoy && hasPc) return threeDeviceTriCamera;
+    if (hasVisor && hasJoy) return twoDeviceVisorJoystick;
+    if (hasVisor && hasPc) return twoDeviceVisorDesktop;
+    if (hasJoy && hasPc) return threeDeviceTriCamera;
+    if (hasVisor) return oneDeviceVisor;
+    if (hasJoy) return joystickOnly;
+    if (hasPc) return desktopOnly;
+    return none;
+  }
+}
+
+/// Per-digit multi-view eMudra sensor fusion for a single hand across up to
+/// three complementary viewpoints:
+/// - **`C1` (`visorUltraWide`)**: dorsal egocentric view (strongest on Index
+///   Compass direction & close depth).
+/// - **`C3` (`joystickUpward`)**: upward palmar view from lap/desk (strongest
+///   on occluded thumb-to-finger contacts and relaxed lap Finger-Walk).
+/// - **`C_PC` (`desktopFaro`)**: 3rd-person frontal webcam (strongest on
+///   bimanual geometry, 60 Hz smoothness, and wide no-fatigue FOV).
+///
+/// Maintains temporal EMA smoothing and Schmitt-trigger hysteresis across
+/// camera handoffs so dropping hands out of `C1` into `C3`/`C_PC` (or turning
+/// away from `C_PC` into `C1`) never drops an active walk or hold timer.
+class VrMultiViewMudraFusion {
+  VrMultiViewMudraFusion({
+    required this.hand,
+    this.curlSmoothingAlpha = 0.48,
+    this.aimSmoothingAlpha = 0.40,
+  });
+
+  final ControllerHand hand;
+  final double curlSmoothingAlpha;
+  final double aimSmoothingAlpha;
+
+  final List<double> _smoothedCurls = <double>[0.5, 0.5, 0.5, 0.5, 0.5];
+  final List<VrDigitCurlState> _digitStates = <VrDigitCurlState>[
+    VrDigitCurlState.arched,
+    VrDigitCurlState.arched,
+    VrDigitCurlState.arched,
+    VrDigitCurlState.arched,
+    VrDigitCurlState.arched,
+  ];
+  bool _initialized = false;
+  double _smoothedAimX = 0.0;
+  double _smoothedAimY = 1.0;
+
+  void reset() {
+    _initialized = false;
+    for (var i = 0; i < 5; i++) {
+      _smoothedCurls[i] = 0.5;
+      _digitStates[i] = VrDigitCurlState.arched;
+    }
+    _smoothedAimX = 0.0;
+    _smoothedAimY = 1.0;
+  }
+
+  /// Fuses one or more [observations] (from `C1`, `C3`, and/or `C_PC`) for
+  /// [hand] into a single stabilized [VrMudraHandReading].
+  VrMudraHandReading fuse({
+    required List<VrCompactMudraSample> observations,
+    vm.Vector3? headRelativeMetersOverride,
+  }) {
+    final valid = observations
+        .where((o) => o.confidence >= 0.25)
+        .toList(growable: false);
+    if (valid.isEmpty) {
+      reset();
+      return VrMudraHandReading.untracked(hand);
+    }
+
+    // 1. Per-digit weighted average curls (detailed 21-pt beats coarse fallback).
+    var wSumCurl = 0.0;
+    var c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0, c4 = 0.0;
+    var wSumAim = 0.0;
+    var aimXAcc = 0.0, aimYAcc = 0.0;
+    var wSumWalk = 0.0;
+    var walkYAcc = 0.0, walkZAcc = 0.0;
+    var wSumPalm = 0.0;
+    var palmXAcc = 0.0, palmYAcc = 0.0, depthAcc = 0.0;
+    var peakConfidence = 0.0;
+    var anyDetailed = false;
+
+    final contactVotes = <VrThumbContactChannel, double>{};
+    final palmZoneVotes = <VrPalmOrientationZone, double>{};
+
+    for (final obs in valid) {
+      final detailFactor = obs.hasDetailedDigits ? 1.0 : 0.42;
+      if (obs.hasDetailedDigits) anyDetailed = true;
+      if (obs.confidence > peakConfidence) peakConfidence = obs.confidence;
+
+      final curlRoleWeight = switch (obs.cameraRole) {
+        VrEMudraCameraRole.desktopFaro => 1.25,
+        VrEMudraCameraRole.joystickUpward => 1.20,
+        VrEMudraCameraRole.visorUltraWide => 1.00,
+      };
+      final wCurl = obs.confidence * curlRoleWeight * detailFactor;
+      wSumCurl += wCurl;
+      c0 += obs.thumbCurl * wCurl;
+      c1 += obs.indexCurl * wCurl;
+      c2 += obs.middleCurl * wCurl;
+      c3 += obs.ringCurl * wCurl;
+      c4 += obs.pinkyCurl * wCurl;
+
+      // Palmar upward Joystick (`C3`) excels on occluded thumb-to-finger contact!
+      final contactRoleWeight = switch (obs.cameraRole) {
+        VrEMudraCameraRole.joystickUpward => 1.48,
+        VrEMudraCameraRole.desktopFaro => 1.18,
+        VrEMudraCameraRole.visorUltraWide => 0.85,
+      };
+      final wContact = obs.confidence * contactRoleWeight * detailFactor;
+      // Non-none contacts get a mild disocclusion priority when palmar camera sees contact.
+      final contactBoost =
+          obs.thumbContact != VrThumbContactChannel.none &&
+              obs.cameraRole == VrEMudraCameraRole.joystickUpward
+          ? 1.18
+          : 1.0;
+      contactVotes[obs.thumbContact] =
+          (contactVotes[obs.thumbContact] ?? 0.0) + wContact * contactBoost;
+
+      palmZoneVotes[obs.palmZone] =
+          (palmZoneVotes[obs.palmZone] ?? 0.0) + wCurl;
+
+      // Index Compass direction: Visor (`C1`) is aligned 1:1 with VR horizon.
+      final aimRoleWeight = switch (obs.cameraRole) {
+        VrEMudraCameraRole.visorUltraWide => 1.32,
+        VrEMudraCameraRole.desktopFaro => 1.15,
+        VrEMudraCameraRole.joystickUpward => 0.88,
+      };
+      final wAim = obs.confidence * aimRoleWeight * detailFactor;
+      wSumAim += wAim;
+      aimXAcc += obs.aimSteerX * wAim;
+      aimYAcc += obs.aimForwardY * wAim;
+
+      // Padacara Finger-Walk phase: detailed cameras only (coarse has zero phase).
+      if (obs.hasDetailedDigits) {
+        final walkRoleWeight = switch (obs.cameraRole) {
+          VrEMudraCameraRole.joystickUpward => 1.30,
+          VrEMudraCameraRole.desktopFaro => 1.15,
+          VrEMudraCameraRole.visorUltraWide => 1.00,
+        };
+        final wWalk = obs.confidence * walkRoleWeight;
+        wSumWalk += wWalk;
+        walkYAcc += obs.indexMiddlePhaseY * wWalk;
+        walkZAcc += obs.indexMiddlePhaseZ * wWalk;
+      }
+
+      // Palm framing: Desktop Faro (`C_PC`) excels on wide bimanual framing,
+      // Visor (`C1`) excels on close metric depth.
+      final palmRoleWeight = switch (obs.cameraRole) {
+        VrEMudraCameraRole.desktopFaro => 1.35,
+        VrEMudraCameraRole.visorUltraWide => 1.25,
+        VrEMudraCameraRole.joystickUpward => 1.00,
+      };
+      final wPalm = obs.confidence * palmRoleWeight;
+      wSumPalm += wPalm;
+      palmXAcc += obs.palmX * wPalm;
+      palmYAcc += obs.palmY * wPalm;
+      depthAcc += obs.palmDepthMeters * wPalm;
+    }
+
+    final rawCurls = <double>[
+      (c0 / wSumCurl).clamp(0.0, 1.0),
+      (c1 / wSumCurl).clamp(0.0, 1.0),
+      (c2 / wSumCurl).clamp(0.0, 1.0),
+      (c3 / wSumCurl).clamp(0.0, 1.0),
+      (c4 / wSumCurl).clamp(0.0, 1.0),
+    ];
+
+    final wasInitialized = _initialized;
+    if (!_initialized) {
+      for (var i = 0; i < 5; i++) {
+        _smoothedCurls[i] = rawCurls[i];
+        _digitStates[i] = _classifyInitialCurl(rawCurls[i]);
+      }
+      _initialized = true;
+    } else {
+      final a = curlSmoothingAlpha.clamp(0.15, 1.0);
+      for (var i = 0; i < 5; i++) {
+        _smoothedCurls[i] =
+            _smoothedCurls[i] + (rawCurls[i] - _smoothedCurls[i]) * a;
+        _digitStates[i] = _classifyWithHysteresis(
+          _smoothedCurls[i],
+          _digitStates[i],
+        );
+      }
+    }
+
+    // Winning thumb contact & palm orientation zone.
+    var bestContact = VrThumbContactChannel.none;
+    var bestContactScore = -1.0;
+    contactVotes.forEach((ch, score) {
+      if (score > bestContactScore) {
+        bestContactScore = score;
+        bestContact = ch;
+      }
+    });
+
+    var bestZone = VrPalmOrientationZone.forward;
+    var bestZoneScore = -1.0;
+    palmZoneVotes.forEach((z, score) {
+      if (score > bestZoneScore) {
+        bestZoneScore = score;
+        bestZone = z;
+      }
+    });
+
+    // Fused Index Compass direction.
+    final rawAimX = wSumAim > 1e-6 ? aimXAcc / wSumAim : 0.0;
+    final rawAimY = wSumAim > 1e-6 ? aimYAcc / wSumAim : 1.0;
+    if (!wasInitialized) {
+      _smoothedAimX = rawAimX;
+      _smoothedAimY = rawAimY;
+    } else {
+      final a = aimSmoothingAlpha.clamp(0.15, 1.0);
+      _smoothedAimX += (rawAimX - _smoothedAimX) * a;
+      _smoothedAimY += (rawAimY - _smoothedAimY) * a;
+    }
+    final aimNorm = math.sqrt(
+      _smoothedAimX * _smoothedAimX + _smoothedAimY * _smoothedAimY,
+    );
+    final aimX = aimNorm > 0.05
+        ? (_smoothedAimX / aimNorm).clamp(-1.0, 1.0)
+        : 0.0;
+    final aimY = aimNorm > 0.05
+        ? (_smoothedAimY / aimNorm).clamp(-1.0, 1.0)
+        : 1.0;
+
+    final palmX = (palmXAcc / wSumPalm).clamp(0.0, 1.0);
+    final palmY = (palmYAcc / wSumPalm).clamp(0.0, 1.0);
+    final depth = (depthAcc / wSumPalm).clamp(0.15, 2.50);
+
+    final headRel =
+        headRelativeMetersOverride?.clone() ??
+        vm.Vector3(
+          (palmX - 0.5) * depth * 1.4,
+          (0.5 - palmY) * depth * 1.2,
+          -depth,
+        );
+
+    // Multi-camera agreement bonus gently boosts fused confidence when 2-3 views agree.
+    final distinctRoles = valid.map((o) => o.cameraRole).toSet().length;
+    final multiBonus = distinctRoles >= 3
+        ? 0.08
+        : (distinctRoles == 2 ? 0.05 : 0.0);
+    final fusedConfidence = (peakConfidence + multiBonus).clamp(0.0, 1.0);
+
+    final walkY = wSumWalk > 1e-6 ? walkYAcc / wSumWalk : 0.0;
+    final walkZ = wSumWalk > 1e-6 ? walkZAcc / wSumWalk : 0.0;
+
+    final openness =
+        (1.0 -
+                (_smoothedCurls[0] +
+                        _smoothedCurls[1] +
+                        _smoothedCurls[2] +
+                        _smoothedCurls[3] +
+                        _smoothedCurls[4]) /
+                    5.0)
+            .clamp(0.0, 1.0);
+
+    final apertureMeters = bestContact == VrThumbContactChannel.indexTip
+        ? 0.016
+        : (0.04 + (1.0 - _smoothedCurls[1]) * 0.05).clamp(0.02, 0.14);
+
+    final signature = VrHandMudraSignature(
+      hand: hand,
+      thumb: _digitStates[0],
+      index: _digitStates[1],
+      middle: _digitStates[2],
+      ring: _digitStates[3],
+      little: _digitStates[4],
+      thumbContact: bestContact,
+      palmZone: bestZone,
+      thumbIndexApertureMeters: apertureMeters,
+      depthMeters: depth,
+    );
+
+    return VrMudraHandReading(
+      hand: hand,
+      isTracked: true,
+      confidence: fusedConfidence,
+      signature: signature,
+      thumbCurl: _smoothedCurls[0],
+      indexCurl: _smoothedCurls[1],
+      middleCurl: _smoothedCurls[2],
+      ringCurl: _smoothedCurls[3],
+      pinkyCurl: _smoothedCurls[4],
+      openness: openness,
+      palmDepthMeters: depth,
+      palmCenterNormalized: vm.Vector3(palmX, palmY, 0.0),
+      headRelativeMeters: headRel,
+      indexPointDirection: vm.Vector3(aimX, aimY, 0.0).normalized(),
+      aimSteerX: aimX,
+      aimForwardY: aimY,
+      // Represent fused knuckle-relative differential directly so Padacara
+      // Finger-Walk operates identically on Visor (C1), Joystick (C3), or PC!
+      indexRelativeToMcp: vm.Vector3(0.0, walkY, walkZ),
+      middleRelativeToMcp: vm.Vector3.zero(),
+      palmScale: 0.12,
+      hasFullLandmarks: anyDetailed,
+    );
+  }
+
+  static VrDigitCurlState _classifyInitialCurl(double curl) {
+    if (curl <= 0.33) return VrDigitCurlState.extended;
+    if (curl >= 0.63) return VrDigitCurlState.folded;
+    return VrDigitCurlState.arched;
+  }
+
+  static VrDigitCurlState _classifyWithHysteresis(
+    double curl,
+    VrDigitCurlState previous,
+  ) {
+    switch (previous) {
+      case VrDigitCurlState.extended:
+        if (curl >= 0.66) return VrDigitCurlState.folded;
+        if (curl >= 0.38) return VrDigitCurlState.arched;
+        return VrDigitCurlState.extended;
+      case VrDigitCurlState.arched:
+        if (curl <= 0.29) return VrDigitCurlState.extended;
+        if (curl >= 0.66) return VrDigitCurlState.folded;
+        return VrDigitCurlState.arched;
+      case VrDigitCurlState.folded:
+        if (curl <= 0.29) return VrDigitCurlState.extended;
+        if (curl <= 0.58) return VrDigitCurlState.arched;
+        return VrDigitCurlState.folded;
+    }
+  }
+}

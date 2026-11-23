@@ -4,7 +4,9 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vrlizate/vrlizate.dart'
     show
         ControllerHand,
+        VrCompactMudraSample,
         VrDigitCurlState,
+        VrEMudraCameraRole,
         VrHandMudraSignature,
         VrThumbContactChannel;
 import 'package:vrlizate_mudras/vrlizate_mudras.dart';
@@ -622,6 +624,112 @@ void main() {
       }
       expect(fired, isNotNull);
       expect(fired!.action, VrMudraSemanticAction.anjaliGreet);
+    });
+  });
+
+  group('VrMultiViewMudraFusion — 1D, 2D-A (2 Phones), 2D-B (Phone+PC), 3D Tri-Camera', () {
+    test('palmar Joystick (C3) resolves dorsal-occluded thumb contact in 2D and Tri-Camera upgrades topology to 3D', () {
+      final engine = VrMudraCommandEngine();
+      engine.setArmed(true, nowSeconds: 0.0);
+
+      // C1 (Visor dorsal) misses thumb-index contact because knuckles occlude thumb.
+      final visorOccludedLandmarks = _buildHandLandmarks(
+        hand: ControllerHand.right,
+        middleExt: true,
+        ringExt: true,
+        pinkyExt: true,
+      );
+
+      // C3 (Joystick upward palmar) clearly sees thumb-index contact (Gyan OK ring)!
+      const joystickPalmar = VrCompactMudraSample(
+        hand: ControllerHand.right,
+        cameraRole: VrEMudraCameraRole.joystickUpward,
+        confidence: 0.92,
+        thumbCurl: 0.45,
+        indexCurl: 0.48,
+        middleCurl: 0.12,
+        ringCurl: 0.14,
+        pinkyCurl: 0.16,
+        thumbContact: VrThumbContactChannel.indexTip,
+      );
+
+      final st2D = engine.update(
+        rightInput: VrMudraHandInput(
+          tracked: true,
+          confidence: 0.85,
+          landmarks21Normalized: visorOccludedLandmarks,
+          remoteObservations: const <VrCompactMudraSample>[joystickPalmar],
+        ),
+        timeSeconds: 0.2,
+      );
+      expect(st2D.topology, VrMudraTrackingTopology.twoDeviceVisorJoystick);
+      expect(
+        st2D.right.signature.thumbContact,
+        VrThumbContactChannel.indexTip,
+      );
+
+      // Add Desktop Faro (C_PC) -> upgrades seamlessly to 3D Tri-Camera!
+      const desktopFaro = VrCompactMudraSample(
+        hand: ControllerHand.right,
+        cameraRole: VrEMudraCameraRole.desktopFaro,
+        confidence: 0.94,
+        thumbCurl: 0.46,
+        indexCurl: 0.46,
+        middleCurl: 0.10,
+        ringCurl: 0.12,
+        pinkyCurl: 0.15,
+        thumbContact: VrThumbContactChannel.indexTip,
+      );
+      final st3D = engine.update(
+        rightInput: VrMudraHandInput(
+          tracked: true,
+          confidence: 0.86,
+          landmarks21Normalized: visorOccludedLandmarks,
+          remoteObservations: const <VrCompactMudraSample>[
+            joystickPalmar,
+            desktopFaro,
+          ],
+        ),
+        timeSeconds: 0.25,
+      );
+      expect(st3D.topology, VrMudraTrackingTopology.threeDeviceTriCamera);
+      expect(st3D.activeCameras.length, 3);
+    });
+
+    test('Padacara Finger-Walk continues seamlessly from Joystick (C3) when hands drop out of Visor FOV', () {
+      final engine = VrMudraCommandEngine();
+      engine.setArmed(true, nowSeconds: 0.0);
+
+      VrMudraFrameState last = VrMudraFrameState.idle;
+      for (var i = 0; i < 14; i++) {
+        final phase = (i.isEven ? 1.0 : -1.0) * 0.34;
+        final joyLapWalk = VrCompactMudraSample(
+          hand: ControllerHand.left,
+          cameraRole: VrEMudraCameraRole.joystickUpward,
+          confidence: 0.92,
+          thumbCurl: 0.55,
+          indexCurl: 0.15,
+          middleCurl: 0.18,
+          ringCurl: 0.88,
+          pinkyCurl: 0.90,
+          indexMiddlePhaseY: phase,
+          indexMiddlePhaseZ: -phase * 0.4,
+        );
+        // Visor does NOT see left hand (`landmarks21Normalized: null`), only C3 sees it!
+        last = engine.update(
+          leftInput: VrMudraHandInput(
+            tracked: true,
+            confidence: 0.92,
+            remoteObservations: <VrCompactMudraSample>[joyLapWalk],
+          ),
+          timeSeconds: 0.2 + i * 0.04,
+        );
+      }
+
+      expect(last.topology, VrMudraTrackingTopology.joystickOnly);
+      expect(last.walk.isMoving, isTrue);
+      expect(last.walk.forwardY, greaterThan(0.25));
+      expect(last.walk.stepCount, greaterThanOrEqualTo(3));
     });
   });
 
