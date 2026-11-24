@@ -3,7 +3,9 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vrlizate/vrlizate.dart'
     show
         ControllerHand,
+        VrCompactMudraSample,
         VrDigitCurlState,
+        VrEMudraCameraRole,
         VrHandMudraSignature,
         VrThumbContactChannel;
 import 'package:vrlizate_mudras/vrlizate_mudras.dart';
@@ -173,5 +175,36 @@ void main() {
       expect(threeFingers.predictedClass, VrMudraMlpClass.noGesture);
       expect(threeFingers.noGestureProbability, greaterThan(0.80));
     });
+
+    test(
+      'P0-1: multi-view fusion preserves lateral imSpread for Micro-MLP and keeps normalized palm UV',
+      () {
+        final fusion = VrMultiViewMudraFusion(hand: ControllerHand.right);
+        final remoteGyan = VrCompactMudraSample(
+          hand: ControllerHand.right,
+          cameraRole: VrEMudraCameraRole.joystickUpward,
+          confidence: 0.92,
+          thumbCurl: 0.44,
+          indexCurl: 0.56,
+          middleCurl: 0.10,
+          ringCurl: 0.12,
+          pinkyCurl: 0.14,
+          thumbContact: VrThumbContactChannel.indexTip,
+          palmX: 0.52,
+          palmY: 0.48,
+          palmDepthMeters: 0.44,
+          hasDetailedDigits: true,
+        );
+        final fused = fusion.fuse(observations: [remoteGyan]);
+        // Lateral spread override is calibrated without biasing Padacara X phase.
+        expect(fused.indexRelativeToMcp.x, 0.0);
+        expect(fused.indexMiddleSpreadOverride, greaterThan(0.25));
+        expect(fused.palmCenterNormalized.x, closeTo(0.52, 0.02));
+        expect(fused.palmCenterNormalized.y, closeTo(0.48, 0.02));
+        final pred = VrMudraMlpClassifier.classifyReading(fused);
+        expect(pred.predictedClass, VrMudraMlpClass.gyan);
+        expect(pred.vetoesClass(VrMudraMlpClass.gyan), isFalse);
+      },
+    );
   });
 }

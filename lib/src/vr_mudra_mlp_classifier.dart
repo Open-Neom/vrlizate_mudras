@@ -141,10 +141,10 @@ abstract final class VrMudraMlpClassifier {
         ? 1.0
         : 0.0;
 
-    final imSpread =
-        ((reading.indexRelativeToMcp - reading.middleRelativeToMcp).length /
-                1.5)
-            .clamp(0.0, 1.0);
+    final rawSpread =
+        reading.indexMiddleSpreadOverride ??
+        (reading.indexRelativeToMcp - reading.middleRelativeToMcp).length;
+    final imSpread = (rawSpread / 1.5).clamp(0.0, 1.0);
     final idxUp = (reading.indexPointDirection.y.clamp(-1.0, 1.0) * 0.5 + 0.5)
         .clamp(0.0, 1.0);
 

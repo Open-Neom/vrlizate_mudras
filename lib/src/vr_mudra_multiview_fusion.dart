@@ -101,9 +101,14 @@ class VrMultiViewMudraFusion {
 
   /// Fuses one or more [observations] (from `C1`, `C3`, and/or `C_PC`) for
   /// [hand] into a single stabilized [VrMudraHandReading].
+  ///
+  /// When [localIndexMiddleSpreadX] is provided from the Visor's 21-pt skeleton,
+  /// it preserves exact lateral index-middle separation for the Micro-MLP
+  /// `no_gesture` classifier without altering `walkY`/`walkZ` Padacara cadence.
   VrMudraHandReading fuse({
     required List<VrCompactMudraSample> observations,
     vm.Vector3? headRelativeMetersOverride,
+    double? localIndexMiddleSpreadX,
   }) {
     final valid = observations
         .where((o) => o.confidence >= 0.25)
@@ -319,6 +324,21 @@ class VrMultiViewMudraFusion {
       depthMeters: depth,
     );
 
+    // Preserve real index-middle spread when Visor 21-pt landmarks exist, or
+    // synthesize an anatomically consistent spread from fused curls so the
+    // Micro-MLP `imSpread` feature stays calibrated in 2D/3D multi-view modes
+    // while keeping indexRelativeToMcp.x = 0.0 for unbiased Padacara zero-crossings.
+    final double spreadMag;
+    if (localIndexMiddleSpreadX != null && localIndexMiddleSpreadX.isFinite) {
+      spreadMag = localIndexMiddleSpreadX.abs().clamp(0.08, 1.45);
+    } else {
+      final curlDiff = (_smoothedCurls[1] - _smoothedCurls[2]).abs();
+      final bothFolded = _smoothedCurls[1] > 0.58 && _smoothedCurls[2] > 0.58;
+      spreadMag = bothFolded
+          ? 0.14
+          : (0.34 + curlDiff * 0.62).clamp(0.14, 1.15);
+    }
+
     return VrMudraHandReading(
       hand: hand,
       isTracked: true,
@@ -336,12 +356,13 @@ class VrMultiViewMudraFusion {
       indexPointDirection: vm.Vector3(aimX, aimY, 0.0).normalized(),
       aimSteerX: aimX,
       aimForwardY: aimY,
-      // Represent fused knuckle-relative differential directly so Padacara
-      // Finger-Walk operates identically on Visor (C1), Joystick (C3), or PC!
+      // Keep X = 0.0 so Padacara Finger-Walk phase zero-crossings stay unbiased
+      // on Visor (C1), Joystick (C3), and PC Faro!
       indexRelativeToMcp: vm.Vector3(0.0, walkY, walkZ),
       middleRelativeToMcp: vm.Vector3.zero(),
       palmScale: 0.12,
       hasFullLandmarks: anyDetailed,
+      indexMiddleSpreadOverride: spreadMag,
     );
   }
 

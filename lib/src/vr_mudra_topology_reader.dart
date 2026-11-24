@@ -38,6 +38,7 @@ class VrMudraHandReading {
     required this.middleRelativeToMcp,
     required this.palmScale,
     required this.hasFullLandmarks,
+    this.indexMiddleSpreadOverride,
   });
 
   factory VrMudraHandReading.untracked(ControllerHand hand) {
@@ -118,6 +119,11 @@ class VrMudraHandReading {
   /// Instantaneous palm length `‖wrist(0) - middleMCP(9)‖` in normalized coords.
   final double palmScale;
   final bool hasFullLandmarks;
+
+  /// Optional explicit scale-normalized index-middle tip separation for
+  /// multi-view 2D/3D fusion where [indexRelativeToMcp] carries only the
+  /// zero-centered Padacara Y/Z walk phase differential.
+  final double? indexMiddleSpreadOverride;
 
   /// Unique ternary code index (`0 .. 242`) for this hand's 5-digit curl state.
   int get ternaryIndex => VrMudraCombinatorics.curlTernaryIndex(signature);

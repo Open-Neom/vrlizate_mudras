@@ -451,23 +451,32 @@ class VrMudraCommandEngine {
       // or remote-only seamless handoff when Visor loses sight!).
       if (remote.isNotEmpty) {
         final merged = <VrCompactMudraSample>[...remote];
+        double? localSpreadX;
         if (hasLocal21) {
+          final normPts = hasLocalNorm21
+              ? input.landmarks21Normalized!
+              : input.worldLandmarks21!;
+          final worldPts = hasLocalWorld21 ? input.worldLandmarks21! : null;
           merged.add(
             VrCompactMudraSample.fromLandmarks21(
               hand: hand,
               cameraRole: VrEMudraCameraRole.visorUltraWide,
-              landmarks21Normalized:
-                  hasLocalWorld21
-                      ? input.worldLandmarks21!
-                      : input.landmarks21Normalized!,
+              landmarks21Normalized: normPts,
+              worldLandmarks21: worldPts,
               confidence: input.confidence,
               palmDepthMeters: input.palmDepthMeters,
             ),
           );
+          final spreadPts = worldPts ?? normPts;
+          final pScale = math.max(0.035, (spreadPts[9] - spreadPts[0]).length);
+          final relIdxX = (spreadPts[8].x - spreadPts[5].x) / pScale;
+          final relMidX = (spreadPts[12].x - spreadPts[9].x) / pScale;
+          localSpreadX = relIdxX - relMidX;
         }
         return multiView.fuse(
           observations: merged,
           headRelativeMetersOverride: input?.headRelativeMeters,
+          localIndexMiddleSpreadX: localSpreadX,
         );
       }
 
