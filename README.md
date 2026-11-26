@@ -21,4 +21,9 @@ VRlizate SDK.
   mutually-disjoint standard eMudras (Confirm, Passthrough/Brake, Recenter, Jump, Menu,
   Back) plus one-tap live capture of custom user eMudra bindings.
 - **Interactive Reader & Catalog UI (`VrMudraCatalogPanel`)**: Real-time 5-finger visual
-  telemetry, walk-cadence meter, left-handed toggle, and live custom eMudra recording.
+  telemetry, walk-cadence meter, 1D/2D/3D multi-camera role badge, left-handed toggle, and
+  live custom eMudra recording.
+- **Multi-View Fusion & Micro-MLP Veto (`VrMultiViewMudraFusion`)**: Fuses per-digit
+  observations across Visor (1D), Joystick (2D), and Desktop Faro (3D) cameras with zero-cut
+  handoff, isotropic `worldLandmarks21` geometry, Chakra-Turn 360° rotation, Anjali/Hakini
+  hooks, and a HaGRID-style 12-20-8 Micro-MLP `no_gesture` false-positive veto.
