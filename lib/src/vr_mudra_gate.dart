@@ -95,6 +95,7 @@ class VrMudraGate {
   double _cooldownUntilSeconds = -1e9;
   bool _awaitingSeparation = false;
   double? _lastTimeSeconds;
+  double? _lastStackedCapture;
 
   bool get armed => _armed;
   bool get requireGate => _requireGate;
@@ -104,6 +105,7 @@ class VrMudraGate {
     _armed = value;
     _holdAccumSeconds = 0.0;
     _graceRemaining = 0.0;
+    _lastStackedCapture = null;
   }
 
   void setRequireGate(bool value) {
@@ -113,13 +115,16 @@ class VrMudraGate {
     }
     _holdAccumSeconds = 0.0;
     _graceRemaining = 0.0;
+    _lastStackedCapture = null;
   }
 
   void reset() {
     _holdAccumSeconds = 0.0;
     _graceRemaining = 0.0;
+    _lastStackedCapture = null;
     _awaitingSeparation = false;
     _lastTimeSeconds = null;
+    _cooldownUntilSeconds = -1e9;
   }
 
   /// Checks whether [left] and [right] are currently stacked one over the other.
@@ -152,8 +157,10 @@ class VrMudraGate {
         normDy >= minStackDy &&
         normDy <= maxVerticalNormDelta;
 
-    final headDy = (left.headRelativeMeters.y - right.headRelativeMeters.y).abs();
-    final headDist = (left.headRelativeMeters - right.headRelativeMeters).length;
+    final headDy = (left.headRelativeMeters.y - right.headRelativeMeters.y)
+        .abs();
+    final headDist =
+        (left.headRelativeMeters - right.headRelativeMeters).length;
     final metricClose =
         headDist <= maxHeadRelDistanceMeters &&
         (!enforceVertical || headDy >= 0.042);
@@ -165,11 +172,13 @@ class VrMudraGate {
     required VrMudraHandReading? left,
     required VrMudraHandReading? right,
     required double timeSeconds,
+    double? captureTimeSeconds,
     bool requireVerticalStackWhenArmed = false,
   }) {
+    if (_lastTimeSeconds != null && timeSeconds < _lastTimeSeconds!) reset();
     final dt = _lastTimeSeconds == null
         ? 0.033
-        : (timeSeconds - _lastTimeSeconds!).clamp(0.005, 0.20);
+        : (timeSeconds - _lastTimeSeconds!).clamp(0.0, 0.20);
     _lastTimeSeconds = timeSeconds;
 
     final stacked = isHandsStacked(
@@ -179,6 +188,7 @@ class VrMudraGate {
     );
 
     if (!stacked) {
+      _lastStackedCapture = null;
       if (_graceRemaining > 0.0 && _holdAccumSeconds > 0.0) {
         _graceRemaining = math.max(0.0, _graceRemaining - dt);
         _holdAccumSeconds = math.max(0.0, _holdAccumSeconds - dt * 0.55);
@@ -215,8 +225,18 @@ class VrMudraGate {
       );
     }
 
-    _graceRemaining = dropoutGraceSeconds;
-    _holdAccumSeconds += dt;
+    final capture = captureTimeSeconds ?? timeSeconds;
+    final previous = _lastStackedCapture;
+    if (previous == null || capture > previous) {
+      final credit = previous == null ? 0.0 : capture - previous;
+      _lastStackedCapture = capture;
+      _graceRemaining = dropoutGraceSeconds;
+      if (credit > dropoutGraceSeconds) {
+        _holdAccumSeconds = 0;
+      } else {
+        _holdAccumSeconds += credit.clamp(0.0, 0.20);
+      }
+    }
     final progress = (_holdAccumSeconds / holdDurationSeconds).clamp(0.0, 1.0);
 
     if (progress >= 1.0) {

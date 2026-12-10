@@ -5,6 +5,12 @@ version: 1.0.0
 homepage: https://github.com/Open-Neom/vrlizate_mudras
 repository: https://github.com/Open-Neom/vrlizate_mudras
 issue_tracker: https://github.com/Open-Neom/vrlizate_mudras/issues
+topics:
+  - vr
+  - virtual-reality
+  - hand-tracking
+  - gestures
+  - flutter
 
 platforms:
   android:

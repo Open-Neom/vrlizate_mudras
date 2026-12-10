@@ -21,7 +21,8 @@ enum VrMudraTrackingTopology {
   twoDeviceVisorDesktop(shortTag: '2D', labelEs: '2D · Visor + PC Faro'),
   threeDeviceTriCamera(shortTag: '3D', labelEs: '3D · Tri-Cámara'),
   joystickOnly(shortTag: '2D', labelEs: '2D · Cámara Mando'),
-  desktopOnly(shortTag: '2D', labelEs: '2D · PC Faro');
+  desktopOnly(shortTag: '2D', labelEs: '2D · PC Faro'),
+  joystickAndDesktop(shortTag: '2D', labelEs: '2D · Mando + PC Faro');
 
   const VrMudraTrackingTopology({
     required this.shortTag,
@@ -34,19 +35,18 @@ enum VrMudraTrackingTopology {
   bool get isMultiView =>
       this == twoDeviceVisorJoystick ||
       this == twoDeviceVisorDesktop ||
+      this == joystickAndDesktop ||
       this == threeDeviceTriCamera;
 
   /// Resolves the canonical `1D / 2D / 3D` topology from the active camera set.
-  static VrMudraTrackingTopology fromCameras(
-    Set<VrEMudraCameraRole> cameras,
-  ) {
+  static VrMudraTrackingTopology fromCameras(Set<VrEMudraCameraRole> cameras) {
     final hasVisor = cameras.contains(VrEMudraCameraRole.visorUltraWide);
     final hasJoy = cameras.contains(VrEMudraCameraRole.joystickUpward);
     final hasPc = cameras.contains(VrEMudraCameraRole.desktopFaro);
     if (hasVisor && hasJoy && hasPc) return threeDeviceTriCamera;
     if (hasVisor && hasJoy) return twoDeviceVisorJoystick;
     if (hasVisor && hasPc) return twoDeviceVisorDesktop;
-    if (hasJoy && hasPc) return threeDeviceTriCamera;
+    if (hasJoy && hasPc) return joystickAndDesktop;
     if (hasVisor) return oneDeviceVisor;
     if (hasJoy) return joystickOnly;
     if (hasPc) return desktopOnly;

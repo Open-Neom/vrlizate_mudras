@@ -592,6 +592,41 @@ void main() {
       expect(fired!.action, VrMudraSemanticAction.jump);
     });
 
+    test(
+      'Shikhara jumps on schedule after a shared engine changes scene clocks',
+      () {
+        final points = _buildHandLandmarks(
+          hand: ControllerHand.right,
+          thumbExt: true,
+        );
+        final hand = VrMudraHandInput(
+          tracked: true,
+          confidence: .95,
+          landmarks21Normalized: points,
+          worldLandmarks21: points,
+        );
+        final engine = VrMudraCommandEngine()..setArmed(true, nowSeconds: 120);
+        addTearDown(engine.dispose);
+        double? firstJump(double start) {
+          for (var frame = 0; frame < 25; frame++) {
+            final t = start + frame / 25;
+            final event = engine
+                .update(rightInput: hand, timeSeconds: t)
+                .triggeredEvent;
+            if (event?.action == VrMudraSemanticAction.jump) return t;
+          }
+          return null;
+        }
+
+        final first = firstJump(120);
+        expect(first, isNotNull);
+        for (var frame = 1; frame <= 50; frame++) {
+          engine.update(timeSeconds: first! + frame / 25);
+        }
+        expect(firstJump(0), closeTo(first! - 120, .001));
+      },
+    );
+
     test('Chakra-Turn rotates world via left OK ring + right hand sweep without misfiring Confirm', () {
       final engine = VrMudraCommandEngine();
       engine.setArmed(true, nowSeconds: 0.0);
