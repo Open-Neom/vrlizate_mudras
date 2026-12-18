@@ -3,6 +3,7 @@ import 'package:vrlizate/vrlizate.dart' show VrThumbContactChannel;
 
 import 'vr_mudra_combinatorics.dart';
 import 'vr_mudra_topology_reader.dart';
+import 'package:vrlizate_commons/vrlizate_commons.dart' show VrSintReactiveMixin;
 
 /// Semantic VRlizate command dispatched when a vMudra rule commits.
 enum VrMudraSemanticAction {
@@ -391,7 +392,7 @@ abstract final class VrStandardMudraCatalog {
 }
 
 /// Mutable reactive registry of built-in and custom user-recorded vMudra rules.
-class VrMudraActionRegistry extends ChangeNotifier {
+class VrMudraActionRegistry extends ChangeNotifier with VrSintReactiveMixin {
   VrMudraActionRegistry({List<VrMudraRule>? initialRules})
     : _rules = List<VrMudraRule>.from(
         initialRules ?? VrStandardMudraCatalog.defaults(),

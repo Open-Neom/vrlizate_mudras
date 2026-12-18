@@ -5,3 +5,5 @@ coverage/
 pubspec.lock
 .DS_Store
 *.iml
+
+pubspec_overrides.yaml
