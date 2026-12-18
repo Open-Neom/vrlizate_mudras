@@ -3,3 +3,7 @@ dependency_overrides:
     path: ../vrlizate
   vrlizate_physics:
     path: ../vrlizate_physics
+  vrlizate_core:
+    path: ../vrlizate_core
+  vrlizate_commons:
+    path: ../vrlizate_commons
