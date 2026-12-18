@@ -1,29 +1,107 @@
 # vrlizate_mudras
 
-Combinatorial **eMudra** hand-gesture reader, **Dhyana** stacked-hand activation gate,
-**Padacara** finger-walk locomotion engine, and interactive action catalog UI for the
-VRlizate SDK.
+![Arquitectura de vrlizate_mudras](doc/overview.png)
 
-## Key Capabilities
+Lector combinatorio de **vMudras** (gestos de mano de 21 puntos) para el **VRlizate SDK** (`v1.0.0`): compuerta de activación **Dhyana**, locomoción sin mando mediante caminata de dedos **Padacāra**, giro de 360° **Chakra-Turn**, fusión multi-cámara **1D / 2D / 3D** y panel visual de catálogo y grabación de gestos propios.
 
-- **5-Digit × 3-State Topology Reader (`VrMudraTopologyReader`)**: Classifies each digit
-  (Thumb, Index, Middle, Ring, Pinky) into Extended (`E`), Arched (`A`), or Folded (`F`)
-  using scale-invariant 3D joint angles + distance ratios with temporal EMA smoothing and
-  Schmitt-trigger hysteresis (`3^5 = 243` curl configurations per hand, `59,049` bimanual).
-- **Dhyana Activation Gate (`VrMudraGate`)**: Place one hand stacked over the other for
-  `0.60 s` to cleanly arm or disarm eMudra reading and eliminate accidental triggers.
-- **Padacara Finger-Walk + Index Compass (`VrMudraFingerWalkDetector`)**: Move the left
-  index and middle fingers in a walking cadence to control locomotion speed proportionally
-  to step intensity, while optionally pointing the right index finger for 360-degree steering
-  (or holding left fist + right index for steady hands-free cruise). Works with a single
-  smartphone camera or dual-device tracking without needing a physical joystick.
-- **Declarative Action Registry & Custom Recorder (`VrMudraActionRegistry`)**: Built-in
-  mutually-disjoint standard eMudras (Confirm, Passthrough/Brake, Recenter, Jump, Menu,
-  Back) plus one-tap live capture of custom user eMudra bindings.
-- **Interactive Reader & Catalog UI (`VrMudraCatalogPanel`)**: Real-time 5-finger visual
-  telemetry, walk-cadence meter, 1D/2D/3D multi-camera role badge, left-handed toggle, and
-  live custom eMudra recording.
-- **Multi-View Fusion & Micro-MLP Veto (`VrMultiViewMudraFusion`)**: Fuses per-digit
-  observations across Visor (1D), Joystick (2D), and Desktop Faro (3D) cameras with zero-cut
-  handoff, isotropic `worldLandmarks21` geometry, Chakra-Turn 360° rotation, Anjali/Hakini
-  hooks, and a HaGRID-style 12-20-8 Micro-MLP `no_gesture` false-positive veto.
+> Versión actual: **1.0.0**. Consulta [CHANGELOG.md](CHANGELOG.md). Permite controlar experiencias VR completamente manos libres usando la cámara del smartphone visor, el segundo teléfono o la Estación Faro.
+
+---
+
+## ¿Qué resuelve y cuándo usarlo?
+
+- **Interacción VR sin controles físicos:** clasifica cada uno de los 5 dedos en **Extendido (`E`)**, **Arqueado (`A`)** o **Cerrado (`F`)** usando ángulos 3D invariantes a la escala (`3^5 = 243` configuraciones por mano, `59,049` bimanuales).
+- **Cero disparos accidentales (`VrMudraGate`):** la compuerta **Dhyana** (apilar una mano sobre la otra durante `0.60 s`) arma o desarma la lectura de gestos de forma deliberada.
+- **Caminar y girar sin joystick:** con **Padacāra** (`VrMudraFingerWalkDetector`) mueves los dedos índice y medio para caminar a velocidad proporcional y giras 360° con **Chakra-Turn** (`VrMudraWorldTurnDetector`).
+- **Filtro anti-falsos positivos y fusión tri-cámara:** `VrMultiViewMudraFusion` combina observaciones del visor (1D), teléfono mando (2D) y Estación Faro PC (3D) con un clasificador ligero Micro-MLP (`no_gesture`).
+
+---
+
+## Instalación
+
+```yaml
+dependencies:
+  vrlizate_mudras: ^1.0.0
+  vrlizate: ^1.13.0
+```
+
+---
+
+## Ejemplos de implementación
+
+Consulta los 3 escenarios verificables en [example/vrlizate_mudras_example.dart](example/vrlizate_mudras_example.dart).
+
+### 1. Listar las acciones semánticas estándar de vMudras
+
+```dart
+import 'package:vrlizate_mudras/vrlizate_mudras.dart';
+
+for (final action in VrMudraSemanticAction.values) {
+  print('${action.emoji} ${action.name}: ${action.labelEs}');
+}
+// 👌 confirmSelect, ✋ togglePassthrough, 🤙 recenterView, 👍 jump, 🤟 toggleMenu, ...
+```
+
+### 2. Definir un vMudra combinatorio personalizado para tu app o juego
+
+```dart
+const openMapRule = VrMudraRule(
+  id: 'custom_open_map',
+  nameEs: 'Mapa Espacial',
+  shortLabelEs: 'Mapa',
+  emoji: '🗺️',
+  descriptionEs: 'Extiende pulgar, índice y meñique durante 0.55 s.',
+  action: VrMudraSemanticAction.customCommand,
+  leftPattern: VrMudraHandPattern(
+    thumb: VrMudraDigitFilter.extended,
+    index: VrMudraDigitFilter.extended,
+    middle: VrMudraDigitFilter.folded,
+    ring: VrMudraDigitFilter.folded,
+    little: VrMudraDigitFilter.extended,
+    requireNoThumbContact: true,
+  ),
+  matchEitherHand: true,
+  holdDuration: Duration(milliseconds: 550),
+  isCustom: true,
+  customPayload: 'open_minimap',
+);
+```
+
+### 3. Mostrar el catálogo visual y grabador en vivo (`VrMudraCatalogPanel`)
+
+```dart
+// Incrusta el panel de diagnóstico y grabación de vMudras en tu pantalla de ajustes:
+VrMudraCatalogPanel(
+  registry: mudraRegistry,
+  // Muestra telemetría de 5 dedos en tiempo real, cadencia Padacāra,
+  // insignia 1D/2D/3D, modo zurdo y botón de grabación en 1 toque.
+);
+```
+
+---
+
+## API principal
+
+| Componente | Función principal |
+| --- | --- |
+| `VrMudraTopologyReader` | Clasifica cada dedo (`E`/`A`/`F`) con suavizado EMA e histéresis Schmitt-trigger. |
+| `VrMudraGate` | Compuerta **Dhyana** (`0.60 s`) para armar/desarmar lectura de gestos sin falsos positivos. |
+| `VrMudraCommandEngine` | Evalúa reglas activas, tiempos de retención (*hold*) y enfriamiento (*cooldown*). |
+| `VrMudraFingerWalkDetector` | Locomoción **Padacāra** con dedos índice/medio + brújula de dirección. |
+| `VrMudraWorldTurnDetector` | Giro espacial continuo **Chakra-Turn** de 360° sin joystick. |
+| `VrMudraActionRegistry` & `VrStandardMudraCatalog` | Catálogo estándar (Gyan, Abhaya, Shaka, Merudanda, Agni, Vajra, Anjali, Hakini) + grabación personalizada. |
+| `VrMultiViewMudraFusion` & `VrMudraMlpClassifier` | Fusión tri-cámara (1D/2D/3D) y veto Micro-MLP contra gestos accidentales. |
+| `VrMudraCatalogPanel` | Interfaz Flutter interactiva para probar, activar y grabar vMudras. |
+
+---
+
+## Verificación
+
+```sh
+flutter analyze
+flutter test
+```
+
+## Licencia
+
+Apache License 2.0 — consulta [LICENSE](LICENSE).

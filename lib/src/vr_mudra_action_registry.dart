@@ -4,7 +4,7 @@ import 'package:vrlizate/vrlizate.dart' show VrThumbContactChannel;
 import 'vr_mudra_combinatorics.dart';
 import 'vr_mudra_topology_reader.dart';
 
-/// Semantic VRlizate command dispatched when an eMudra rule commits.
+/// Semantic VRlizate command dispatched when a vMudra rule commits.
 enum VrMudraSemanticAction {
   confirmSelect('Confirmar / Clic', '👌'),
   togglePassthrough('Vista Real / Passthrough', '✋'),
@@ -21,7 +21,7 @@ enum VrMudraSemanticAction {
   final String emoji;
 }
 
-/// Declarative rule binding a single-hand or bimanual combinatorial eMudra
+/// Declarative rule binding a single-hand or bimanual combinatorial vMudra
 /// pattern to a [VrMudraSemanticAction] after holding for [holdDuration].
 @immutable
 class VrMudraRule {
@@ -70,8 +70,28 @@ class VrMudraRule {
   bool get isBimanual =>
       !matchEitherHand && leftPattern != null && rightPattern != null;
 
+  /// Only broaden the built-in Gyan command. Recorded gestures and replacement
+  /// rules keep their exact thumb channel and digit constraints.
+  bool get isStandardGyan =>
+      id == VrStandardMudraCatalog.idGyanConfirm &&
+      action == VrMudraSemanticAction.confirmSelect &&
+      !isCustom &&
+      matchEitherHand &&
+      (leftPattern ?? rightPattern) == VrStandardMudraCatalog.gyanPinch;
+
+  /// Shared by priority matching and the per-hand capture clock.
+  bool matchesEitherHandReading(VrMudraHandReading? reading) {
+    if (!enabled || !matchEitherHand || reading == null || !reading.isTracked) {
+      return false;
+    }
+    if (isStandardGyan) return reading.isConfirmationPinch;
+    return (leftPattern ?? rightPattern)?.matchesSignature(reading.signature) ??
+        false;
+  }
+
   /// Compact pattern summary shown in HUD and catalog badges.
   String get signaturePreview {
+    if (isStandardGyan) return '✋ Pulgar + cualquier dedo';
     if (isBimanual) {
       return 'I:${leftPattern!.patternCode} + D:${rightPattern!.patternCode}';
     }
@@ -94,17 +114,8 @@ class VrMudraRule {
     final effRight = handednessSwapped ? left : right;
 
     if (matchEitherHand) {
-      final single = leftPattern ?? rightPattern;
-      if (single == null) return false;
-      final lOk =
-          effLeft != null &&
-          effLeft.isTracked &&
-          single.matchesSignature(effLeft.signature);
-      final rOk =
-          effRight != null &&
-          effRight.isTracked &&
-          single.matchesSignature(effRight.signature);
-      return lOk || rOk;
+      return matchesEitherHandReading(effLeft) ||
+          matchesEitherHandReading(effRight);
     }
 
     if (leftPattern == null && rightPattern == null) return false;
@@ -161,10 +172,8 @@ class VrMudraRule {
   }
 }
 
-/// Curated conflict-free standard VRlizate eMudra catalog.
-///
-/// Every canonical rule is separated by Hamming distance >= 2 in the 5-digit
-/// curl space so single-camera mobile tracking never confuses commands.
+/// Standard VRlizate vMudras and the digit, contact and hand constraints that
+/// distinguish their actions. Rules that can overlap have explicit priorities.
 abstract final class VrStandardMudraCatalog {
   static const String idVajraBack = 'mudra_vajra_back';
   static const String idAnjaliGreet = 'mudra_anjali_greet';
@@ -174,6 +183,13 @@ abstract final class VrStandardMudraCatalog {
   static const String idShakaRecenter = 'mudra_shaka_recenter';
   static const String idMerudandaJump = 'mudra_merudanda_jump';
   static const String idAgniMenu = 'mudra_agni_menu';
+
+  /// Original index pattern retained for exact matches and compatibility.
+  /// The standard command accepts any opposed tip via [VrMudraRule.matches].
+  static const gyanPinch = VrMudraHandPattern(
+    thumbContact: VrThumbContactChannel.indexTip,
+    index: VrMudraDigitFilter.archedOrFolded,
+  );
 
   static const VrMudraRule anjaliRule = VrMudraRule(
     id: idAnjaliGreet,
@@ -261,21 +277,16 @@ abstract final class VrStandardMudraCatalog {
       priority: 30,
     ),
 
-    // CORE 2 (Prio 22): Gyan (OK ring: curved Index + Thumb contact, M/R open) -> Confirm
+    // CORE 2 (Prio 22): Gyan (curved fingertip + thumb contact) -> Confirm
     const VrMudraRule(
       id: idGyanConfirm,
-      nameEs: 'Gyan · Anillo OK',
+      nameEs: 'Gyan · Pinza',
       shortLabelEs: 'Confirmar',
       emoji: '👌',
       descriptionEs:
-          'Une pulgar e índice formando un círculo cerrado con medio y anular abiertos (0.38 s).',
+          'Junta el pulgar con uno o varios dedos de la misma mano. Mantén la pinza 0,38 s para confirmar y suelta para repetir.',
       action: VrMudraSemanticAction.confirmSelect,
-      rightPattern: VrMudraHandPattern(
-        index: VrMudraDigitFilter.archedOrFolded,
-        middle: VrMudraDigitFilter.extendedOrArched,
-        ring: VrMudraDigitFilter.extendedOrArched,
-        thumbContact: VrThumbContactChannel.indexTip,
-      ),
+      rightPattern: gyanPinch,
       matchEitherHand: true,
       holdDuration: Duration(milliseconds: 380),
       cooldown: Duration(milliseconds: 850),
@@ -379,7 +390,7 @@ abstract final class VrStandardMudraCatalog {
   ];
 }
 
-/// Mutable reactive registry of built-in and custom user-recorded eMudra rules.
+/// Mutable reactive registry of built-in and custom user-recorded vMudra rules.
 class VrMudraActionRegistry extends ChangeNotifier {
   VrMudraActionRegistry({List<VrMudraRule>? initialRules})
     : _rules = List<VrMudraRule>.from(
@@ -387,6 +398,8 @@ class VrMudraActionRegistry extends ChangeNotifier {
       );
 
   final List<VrMudraRule> _rules;
+  // Rebuild only when the catalog changes. Equal scores keep registration order.
+  List<VrMudraRule>? _rankedCandidates;
   bool _handednessSwapped = false;
   int _customCounter = 1;
 
@@ -403,20 +416,20 @@ class VrMudraActionRegistry extends ChangeNotifier {
   void registerRule(VrMudraRule rule) {
     _rules.removeWhere((r) => r.id == rule.id);
     _rules.add(rule);
-    notifyListeners();
+    _rulesChanged();
   }
 
   void removeRule(String id) {
     final before = _rules.length;
     _rules.removeWhere((r) => r.id == id);
-    if (_rules.length != before) notifyListeners();
+    if (_rules.length != before) _rulesChanged();
   }
 
   void setRuleEnabled(String id, bool enabled) {
     final idx = _rules.indexWhere((r) => r.id == id);
     if (idx < 0 || _rules[idx].enabled == enabled) return;
     _rules[idx] = _rules[idx].copyWith(enabled: enabled);
-    notifyListeners();
+    _rulesChanged();
   }
 
   /// Returns whether a rule with [id] exists and is currently enabled.
@@ -439,11 +452,11 @@ class VrMudraActionRegistry extends ChangeNotifier {
     _rules
       ..clear()
       ..addAll(VrStandardMudraCatalog.defaults());
-    notifyListeners();
+    _rulesChanged();
   }
 
   /// Captures the user's currently tracked hand posture(s) as a brand-new
-  /// custom combinatorial eMudra rule bound to [action].
+  /// custom combinatorial vMudra rule bound to [action].
   VrMudraRule? recordFromLiveReading({
     required VrMudraHandReading? left,
     required VrMudraHandReading? right,
@@ -465,11 +478,11 @@ class VrMudraActionRegistry extends ChangeNotifier {
     final index = _customCounter++;
     final rule = VrMudraRule(
       id: 'custom_mudra_$index',
-      nameEs: customNameEs ?? 'Mi eMudra #$index (${action.labelEs})',
+      nameEs: customNameEs ?? 'Mi vMudra #$index (${action.labelEs})',
       shortLabelEs: action.labelEs,
       emoji: action.emoji,
       descriptionEs:
-          'eMudra grabado en vivo · ${singleHand ? '1 mano' : 'bimanual'} '
+          'vMudra grabado en vivo · ${singleHand ? '1 mano' : 'bimanual'} '
           '(#${(right ?? left)!.ternaryIndex}/242).',
       action: action,
       leftPattern: leftPattern,
@@ -483,36 +496,49 @@ class VrMudraActionRegistry extends ChangeNotifier {
     return rule;
   }
 
+  void _rulesChanged() {
+    _rankedCandidates = null;
+    notifyListeners();
+  }
+
+  List<VrMudraRule> _rankCandidates() {
+    final ranked = <({VrMudraRule rule, int score, int order})>[];
+    for (var i = 0; i < _rules.length; i++) {
+      final rule = _rules[i];
+      // Anjali and Hakini compare both palms in the geometric matcher.
+      if (!rule.enabled ||
+          rule.id == VrStandardMudraCatalog.idAnjaliGreet ||
+          rule.id == VrStandardMudraCatalog.idHakiniItzli) {
+        continue;
+      }
+      final score =
+          rule.priority * 100 +
+          (rule.leftPattern?.specificity ?? 0) +
+          (rule.rightPattern?.specificity ?? 0);
+      if (score >= 0) ranked.add((rule: rule, score: score, order: i));
+    }
+    ranked.sort((a, b) {
+      final byScore = b.score.compareTo(a.score);
+      return byScore != 0 ? byScore : a.order.compareTo(b.order);
+    });
+    return [for (final entry in ranked) entry.rule];
+  }
+
   /// Resolves the highest-priority enabled rule matching [left] and [right].
   VrMudraRule? matchBestRule({
     required VrMudraHandReading? left,
     required VrMudraHandReading? right,
   }) {
-    VrMudraRule? winner;
-    var bestScore = -1;
-    for (final rule in _rules) {
-      // Spatial bimanual rules (Anjali & Hakini) require palm proximity checks
-      // evaluated by VrMudraCommandEngine._matchGeometricBimanualRule.
-      if (rule.id == VrStandardMudraCatalog.idAnjaliGreet ||
-          rule.id == VrStandardMudraCatalog.idHakiniItzli) {
-        continue;
-      }
-      if (!rule.matches(
+    final candidates = _rankedCandidates ??= _rankCandidates();
+    for (final rule in candidates) {
+      if (rule.matches(
         left: left,
         right: right,
         handednessSwapped: _handednessSwapped,
       )) {
-        continue;
-      }
-      final specificity =
-          (rule.leftPattern?.specificity ?? 0) +
-          (rule.rightPattern?.specificity ?? 0);
-      final score = rule.priority * 100 + specificity;
-      if (score > bestScore) {
-        bestScore = score;
-        winner = rule;
+        return rule;
       }
     }
-    return winner;
+    return null;
   }
 }

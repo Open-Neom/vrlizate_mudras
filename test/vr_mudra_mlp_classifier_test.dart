@@ -5,7 +5,7 @@ import 'package:vrlizate/vrlizate.dart'
         ControllerHand,
         VrCompactMudraSample,
         VrDigitCurlState,
-        VrEMudraCameraRole,
+        VrVMudraCameraRole,
         VrHandMudraSignature,
         VrThumbContactChannel;
 import 'package:vrlizate_mudras/vrlizate_mudras.dart';
@@ -58,7 +58,7 @@ VrMudraHandReading _reading({
 
 void main() {
   group('VrMudraMlpClassifier (Phase 3 HaGRID-v2 no_gesture Micro-MLP)', () {
-    test('classifies all 7 canonical eMudra primitives with high confidence', () {
+    test('classifies all 7 canonical vMudra primitives with high confidence', () {
       // 1. Gyan 👌
       final gyan = VrMudraMlpClassifier.classifyReading(
         _reading(
@@ -182,7 +182,7 @@ void main() {
         final fusion = VrMultiViewMudraFusion(hand: ControllerHand.right);
         final remoteGyan = VrCompactMudraSample(
           hand: ControllerHand.right,
-          cameraRole: VrEMudraCameraRole.joystickUpward,
+          cameraRole: VrVMudraCameraRole.joystickUpward,
           confidence: 0.92,
           thumbCurl: 0.44,
           indexCurl: 0.56,

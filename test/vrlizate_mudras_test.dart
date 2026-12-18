@@ -6,7 +6,7 @@ import 'package:vrlizate/vrlizate.dart'
         ControllerHand,
         VrCompactMudraSample,
         VrDigitCurlState,
-        VrEMudraCameraRole,
+        VrVMudraCameraRole,
         VrHandMudraSignature,
         VrThumbContactChannel;
 import 'package:vrlizate_mudras/vrlizate_mudras.dart';
@@ -209,7 +209,7 @@ void main() {
   });
 
   group('VrMudraGate — Dhyana Stacked-Hands Activation', () {
-    test('holding hands stacked arms eMudras without double-toggling, then disarms', () {
+    test('holding hands stacked arms vMudras without double-toggling, then disarms', () {
       final leftReader = VrMudraTopologyReader(hand: ControllerHand.left);
       final rightReader = VrMudraTopologyReader(hand: ControllerHand.right);
       final gate = VrMudraGate(holdDurationSeconds: 0.60, cooldownSeconds: 1.0);
@@ -744,7 +744,7 @@ void main() {
       // C3 (Joystick upward palmar) clearly sees thumb-index contact (Gyan OK ring)!
       const joystickPalmar = VrCompactMudraSample(
         hand: ControllerHand.right,
-        cameraRole: VrEMudraCameraRole.joystickUpward,
+        cameraRole: VrVMudraCameraRole.joystickUpward,
         confidence: 0.92,
         thumbCurl: 0.45,
         indexCurl: 0.48,
@@ -772,7 +772,7 @@ void main() {
       // Add Desktop Faro (C_PC) -> upgrades seamlessly to 3D Tri-Camera!
       const desktopFaro = VrCompactMudraSample(
         hand: ControllerHand.right,
-        cameraRole: VrEMudraCameraRole.desktopFaro,
+        cameraRole: VrVMudraCameraRole.desktopFaro,
         confidence: 0.94,
         thumbCurl: 0.46,
         indexCurl: 0.46,
@@ -806,7 +806,7 @@ void main() {
         final phase = (i.isEven ? 1.0 : -1.0) * 0.34;
         final joyLapWalk = VrCompactMudraSample(
           hand: ControllerHand.left,
-          cameraRole: VrEMudraCameraRole.joystickUpward,
+          cameraRole: VrVMudraCameraRole.joystickUpward,
           confidence: 0.92,
           thumbCurl: 0.55,
           indexCurl: 0.15,
@@ -861,13 +861,13 @@ void main() {
         ),
       );
 
-      expect(find.text('Lector Interfaz eMudras'), findsOneWidget);
+      expect(find.text('Lector Interfaz vMudras'), findsOneWidget);
       expect(find.text('🪷 EN ESPERA'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('vr_mudra_toggle_armed')));
       await tester.pump();
       expect(engine.latestState.isArmed, isTrue);
-      expect(find.text('🪷 eMudras ACTIVOS'), findsOneWidget);
+      expect(find.text('🪷 vMudras ACTIVOS'), findsOneWidget);
 
       final beforeRules = engine.registry.rules.length;
       final recordBtn = find.byKey(const ValueKey('vr_mudra_record_current'));

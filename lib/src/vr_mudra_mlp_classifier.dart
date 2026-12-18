@@ -5,7 +5,7 @@ import 'package:vrlizate/vrlizate.dart' show VrThumbContactChannel;
 
 import 'vr_mudra_topology_reader.dart';
 
-/// Canonical single-hand eMudra classes predicted by [VrMudraMlpClassifier],
+/// Canonical single-hand vMudra classes predicted by [VrMudraMlpClassifier],
 /// including an explicit HaGRID-v2-style [noGesture] hard-negative class that
 /// rejects resting palms, ambiguous mid-transitions, and straight-index false OKs.
 enum VrMudraMlpClass {
@@ -62,7 +62,7 @@ final class VrMudraMlpPrediction {
   }
 }
 
-/// Ultra-compact `12 → 20 (ReLU) → 8 (Softmax)` neural eMudra classifier
+/// Ultra-compact `12 → 20 (ReLU) → 8 (Softmax)` neural vMudra classifier
 /// (428 parameters, `< 3.4 KB`, `< 15 µs` per hand) trained with an explicit
 /// HaGRID-v2-style `no_gesture` hard-negative class (99.93 % held-out val acc,
 /// 0.17 % false-positive rate on hard negatives).

@@ -51,7 +51,7 @@ enum VrMudraDigitFilter {
   }
 }
 
-/// Declarative combinatorial pattern describing a single-hand eMudra posture
+/// Declarative combinatorial pattern describing a single-hand vMudra posture
 /// across the 5 digits (`T-I-M-R-P`), optional thumb-to-finger contact channel,
 /// and optional quantized palm orientation zone.
 @immutable
@@ -105,7 +105,7 @@ class VrMudraHandPattern {
     return '$base$contactPart$palmPart';
   }
 
-  /// Specificity score (`0..7`) used to break ties in favor of tighter rules.
+  /// Specificity score used to break ties in favor of tighter rules.
   int get specificity {
     var score = 0;
     for (final f in <VrMudraDigitFilter>[thumb, index, middle, ring, little]) {
@@ -123,11 +123,6 @@ class VrMudraHandPattern {
   }
 
   bool matchesSignature(VrHandMudraSignature signature) {
-    if (!thumb.matches(signature.thumb)) return false;
-    if (!index.matches(signature.index)) return false;
-    if (!middle.matches(signature.middle)) return false;
-    if (!ring.matches(signature.ring)) return false;
-    if (!little.matches(signature.little)) return false;
     if (thumbContact != null && signature.thumbContact != thumbContact) {
       return false;
     }
@@ -138,7 +133,11 @@ class VrMudraHandPattern {
     if (palmZone != null && signature.palmZone != palmZone) {
       return false;
     }
-    return true;
+    return (thumb == VrMudraDigitFilter.any || thumb.matches(signature.thumb)) &&
+        (index == VrMudraDigitFilter.any || index.matches(signature.index)) &&
+        (middle == VrMudraDigitFilter.any || middle.matches(signature.middle)) &&
+        (ring == VrMudraDigitFilter.any || ring.matches(signature.ring)) &&
+        (little == VrMudraDigitFilter.any || little.matches(signature.little));
   }
 
   @override
@@ -167,7 +166,7 @@ class VrMudraHandPattern {
 }
 
 /// Combinatorial mathematics and indexing helpers for the 5-digit × 3-state
-/// (`E`/`A`/`F`) eMudra gesture space.
+/// (`E`/`A`/`F`) vMudra gesture space.
 abstract final class VrMudraCombinatorics {
   /// Number of digits per hand.
   static const int digitsPerHand = 5;
@@ -184,10 +183,10 @@ abstract final class VrMudraCombinatorics {
   /// `243 × 243 = 59,049` theoretical static bimanual curl pairs.
   static const int bimanualCurlSpace = 59049;
 
-  /// Anatomically distinct, single-camera MediaPipe-reliable single-hand eMudras.
+  /// Anatomically distinct, single-camera MediaPipe-reliable single-hand vMudras.
   static const int reliableSingleHandBudget = 28;
 
-  /// Anatomically distinct bimanual eMudra pairs (`~28 × 28`, pruned for comfort).
+  /// Anatomically distinct bimanual vMudra pairs (`~28 × 28`, pruned for comfort).
   static const int reliableBimanualBudget = 400;
 
   /// Bijective ternary index (`0 .. 242`) uniquely encoding a hand's 5-digit

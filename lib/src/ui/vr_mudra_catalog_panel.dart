@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:vrlizate/vrlizate.dart'
-    show VrDigitCurlState, VrEMudraCameraRole;
+    show VrDigitCurlState, VrVMudraCameraRole;
 
 import '../vr_mudra_action_registry.dart';
 import '../vr_mudra_combinatorics.dart';
@@ -9,11 +9,11 @@ import '../vr_mudra_finger_walk_detector.dart';
 import '../vr_mudra_multiview_fusion.dart';
 import '../vr_mudra_topology_reader.dart';
 
-/// Interactive **Lector & Catálogo de eMudras** panel.
+/// Interactive **Lector & Catálogo de vMudras** panel.
 ///
 /// Displays live 5-digit `E/A/F` readings for both hands, Dhyana stacked-hands
-/// arming controls, Padacara finger-walk cadence meter, the built-in eMudra
-/// command catalog, and a one-tap live custom eMudra recorder.
+/// arming controls, Padacara finger-walk cadence meter, the built-in vMudra
+/// command catalog, and a one-tap live custom vMudra recorder.
 class VrMudraCatalogPanel extends StatefulWidget {
   const VrMudraCatalogPanel({
     super.key,
@@ -21,12 +21,16 @@ class VrMudraCatalogPanel extends StatefulWidget {
     this.onClose,
     this.onOpenSanctuary,
     this.compact = false,
+    this.inWorld = false,
   });
 
   final VrMudraCommandEngine engine;
   final VoidCallback? onClose;
   final VoidCallback? onOpenSanctuary;
   final bool compact;
+
+  /// Use text and larger targets on stereo textures, independent of emoji fonts.
+  final bool inWorld;
 
   @override
   State<VrMudraCatalogPanel> createState() => _VrMudraCatalogPanelState();
@@ -113,9 +117,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: armed
-                  ? const Color(0x3334D399)
-                  : const Color(0x3338BDF8),
+              color: armed ? const Color(0x3334D399) : const Color(0x3338BDF8),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: armed
@@ -124,7 +126,9 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
               ),
             ),
             child: Text(
-              armed ? '🪷 eMudras ACTIVOS' : '🪷 EN ESPERA',
+              widget.inWorld
+                  ? (armed ? 'ACTIVO' : 'EN ESPERA')
+                  : (armed ? '🪷 vMudras ACTIVOS' : '🪷 EN ESPERA'),
               style: TextStyle(
                 color: armed
                     ? const Color(0xFF6EE7B7)
@@ -139,23 +143,27 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Text(
-                  'Lector Interfaz eMudras',
-                  style: TextStyle(
+                Text(
+                  widget.inWorld
+                      ? 'Lector de vMudras'
+                      : 'Lector Interfaz vMudras',
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 13.5,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
                 Text(
-                  state.topology != VrMudraTrackingTopology.none
+                  widget.inWorld
+                      ? 'Prueba tus gestos aquí sin mover al personaje.'
+                      : state.topology != VrMudraTrackingTopology.none
                       ? '${state.topology.labelEs} · ${VrMudraCombinatorics.singleHandCurlSpace} posturas/mano'
                       : '${VrMudraCombinatorics.singleHandCurlSpace} posturas/mano · '
                             '${VrMudraCombinatorics.bimanualCurlSpace} bimanuales',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: state.topology.isMultiView
+                    color: widget.inWorld || state.topology.isMultiView
                         ? const Color(0xFF6EE7B7)
                         : Colors.white54,
                     fontSize: 10,
@@ -172,8 +180,17 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
               key: const ValueKey('vr_mudra_catalog_close'),
               onPressed: widget.onClose,
               icon: const Icon(Icons.close_rounded, color: Colors.white70),
-              iconSize: 20,
-              visualDensity: VisualDensity.compact,
+              tooltip: widget.inWorld ? 'Cerrar catálogo' : null,
+              iconSize: widget.inWorld ? 26 : 20,
+              style: widget.inWorld
+                  ? IconButton.styleFrom(
+                      minimumSize: const Size.square(48),
+                      backgroundColor: const Color(0xFF233952),
+                    )
+                  : null,
+              visualDensity: widget.inWorld
+                  ? VisualDensity.standard
+                  : VisualDensity.compact,
             ),
         ],
       ),
@@ -201,7 +218,9 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           active: state.gate.requireGate,
           activeColor: const Color(0xFFFBBF24),
           label: state.gate.requireGate
-              ? 'Seguro 🙌 Manos superpuestas'
+              ? (widget.inWorld
+                    ? 'Manos superpuestas'
+                    : 'Seguro 🙌 Manos superpuestas')
               : 'Siempre activo',
           icon: Icons.verified_user_rounded,
           onTap: () => widget.engine.setRequireGate(!state.gate.requireGate),
@@ -220,7 +239,9 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
             chipKey: const ValueKey('vr_mudra_open_sanctuary'),
             active: true,
             activeColor: const Color(0xFFF59E0B),
-            label: '🪷 Santuario Tutorial',
+            label: widget.inWorld
+                ? 'Tutorial del Santuario'
+                : '🪷 Santuario Tutorial',
             icon: Icons.auto_awesome_rounded,
             onTap: widget.onOpenSanctuary!,
           ),
@@ -258,27 +279,27 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
               _CamRoleDot(
                 label: 'C1',
                 active: state.activeCameras.contains(
-                  VrEMudraCameraRole.visorUltraWide,
+                  VrVMudraCameraRole.visorUltraWide,
                 ),
               ),
               const SizedBox(width: 3),
               _CamRoleDot(
                 label: 'C3',
                 active: state.activeCameras.contains(
-                  VrEMudraCameraRole.joystickUpward,
+                  VrVMudraCameraRole.joystickUpward,
                 ),
               ),
               const SizedBox(width: 3),
               _CamRoleDot(
                 label: 'PC',
                 active: state.activeCameras.contains(
-                  VrEMudraCameraRole.desktopFaro,
+                  VrVMudraCameraRole.desktopFaro,
                 ),
               ),
               if (state.gate.holdProgress > 0.01) ...<Widget>[
                 const SizedBox(width: 6),
                 Text(
-                  '🙌 ${(state.gate.holdProgress * 100).round()}%',
+                  '${widget.inWorld ? '' : '🙌 '}${(state.gate.holdProgress * 100).round()}%',
                   style: const TextStyle(
                     color: Color(0xFFFBBF24),
                     fontSize: 10,
@@ -296,7 +317,10 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _HandLiveColumn(title: 'Mano Der.', reading: state.right),
+                child: _HandLiveColumn(
+                  title: 'Mano Der.',
+                  reading: state.right,
+                ),
               ),
             ],
           ),
@@ -354,12 +378,14 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
-                  '✌️🚶 Padacāra · Caminata + ☝️ Brújula',
+                  widget.inWorld
+                      ? 'Caminar y girar al cerrar el catálogo'
+                      : '✌️🚶 Padacāra · Caminata + ☝️ Brújula',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 11.2,
                     fontWeight: FontWeight.w800,
@@ -383,10 +409,15 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
           ),
           const SizedBox(height: 5),
           Text(
-            '1) Activar (🙌 0.48 s): junta ambas manos abiertas frente a ti.\n'
-            '2) Caminar (✌️ $walkSide): alterna índice y medio + ☝️ $compassSide brújula 360°.\n'
-            '3) Girar Mundo (👌 $walkSide + deslizar $compassSide): rota el horizonte 360°.\n'
-            '4) 4 Sellos 1D sin colisión: 👌 Confirmar · 👍 Saltar · 🤟 Menú · ✊✊ Volver.',
+            widget.inWorld
+                ? 'Junta las manos abiertas durante medio segundo para activar los gestos.\n'
+                      'Alterna índice y medio de la mano ${walkSide.toLowerCase()} para caminar.\n'
+                      'Señala con la ${compassSide.toLowerCase()} para marcar el rumbo.\n'
+                      'Para girar, haz una pinza con la ${walkSide.toLowerCase()} y desliza la ${compassSide.toLowerCase()}.'
+                : '1) Activar (🙌 0.48 s): junta ambas manos abiertas frente a ti.\n'
+                      '2) Caminar (✌️ $walkSide): alterna índice y medio + ☝️ $compassSide brújula 360°.\n'
+                      '3) Girar Mundo (👌 $walkSide + deslizar $compassSide): rota el horizonte 360°.\n'
+                      '4) 4 Sellos 1D sin colisión: 👌 Confirmar · 👍 Saltar · 🤟 Menú · ✊✊ Volver.',
             style: const TextStyle(
               color: Colors.white70,
               fontSize: 10.0,
@@ -440,7 +471,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           const Text(
-            'GRABAR eMUDRA PERSONALIZADO (243+ COMBINACIONES)',
+            'GRABAR vMudra PERSONALIZADO (243+ COMBINACIONES)',
             style: TextStyle(
               color: Color(0xFFC4B5FD),
               fontSize: 9.5,
@@ -498,7 +529,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
                   label: Text(
                     canRecord
                         ? 'Grabar postura actual → ${_recordAction.labelEs}'
-                        : 'Muestra tu mano para grabar eMudra',
+                        : 'Muestra tu mano para grabar vMudra',
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -530,7 +561,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
-          'COMANDOS eMUDRA ($activeCount ACTIVOS · ÓPTIMO 1D)',
+          'COMANDOS vMudra ($activeCount ACTIVOS · ÓPTIMO 1D)',
           style: const TextStyle(
             color: Colors.white60,
             fontSize: 9.5,
@@ -549,15 +580,15 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
                   : const Color(0xFF09101E),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: rule.isCustom
-                    ? const Color(0x66A78BFA)
-                    : Colors.white12,
+                color: rule.isCustom ? const Color(0x66A78BFA) : Colors.white12,
               ),
             ),
             child: Row(
               children: <Widget>[
-                Text(rule.emoji, style: const TextStyle(fontSize: 18)),
-                const SizedBox(width: 8),
+                if (!widget.inWorld) ...[
+                  Text(rule.emoji, style: const TextStyle(fontSize: 18)),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -626,9 +657,7 @@ class _HandLiveColumn extends StatelessWidget {
         color: const Color(0xFF091326),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: reading.isTracked
-              ? const Color(0x6634D399)
-              : Colors.white10,
+          color: reading.isTracked ? const Color(0x6634D399) : Colors.white10,
         ),
       ),
       child: Column(
@@ -646,7 +675,7 @@ class _HandLiveColumn extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                reading.isTracked ? '#${reading.ternaryIndex}' : '—',
+                reading.isTracked ? '#${reading.ternaryIndex}' : '',
                 style: TextStyle(
                   color: reading.isTracked
                       ? const Color(0xFF6EE7B7)
@@ -674,10 +703,10 @@ class _HandLiveColumn extends StatelessWidget {
             reading.isTracked ? reading.signature.code : 'Sin mano en cámara',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white54,
-              fontSize: 8.8,
-              fontFamily: 'monospace',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 9.5,
+              fontFamily: reading.isTracked ? 'monospace' : null,
             ),
           ),
         ],
@@ -800,14 +829,16 @@ class _ModeChip extends StatelessWidget {
               ? activeColor.withValues(alpha: 0.20)
               : const Color(0xFF0F1B30),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: active ? activeColor : Colors.white24,
-          ),
+          border: Border.all(color: active ? activeColor : Colors.white24),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(icon, size: 13.5, color: active ? activeColor : Colors.white60),
+            Icon(
+              icon,
+              size: 13.5,
+              color: active ? activeColor : Colors.white60,
+            ),
             const SizedBox(width: 5),
             Text(
               label,

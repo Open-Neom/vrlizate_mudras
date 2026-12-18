@@ -5,6 +5,7 @@ import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vrlizate/vrlizate.dart'
     show
         ControllerHand,
+        VrCompactMudraSample,
         VrDigitCurlState,
         VrHandMudraSignature,
         VrHandPosture,
@@ -12,6 +13,35 @@ import 'package:vrlizate/vrlizate.dart'
         VrThumbContactChannel;
 
 import 'vr_mudra_combinatorics.dart';
+
+/// Local visor-camera optical axes (+X right, +Z away from the wearer).
+/// Remote cameras without an extrinsic transform cannot supply this direction.
+class VrMudraWalkDirection {
+  const VrMudraWalkDirection({this.forward = false, this.reverse = false, this.turn = 0});
+  final bool forward;
+  final bool reverse;
+  final double turn;
+
+  static VrMudraWalkDirection? fromMetricPoints(List<vm.Vector3>? points) {
+    if (points == null || points.length != 21) return null;
+    final palm = (points[9] - points[0]).length;
+    if (!palm.isFinite || palm < .025) return null;
+    final index = points[8] - points[5], middle = points[12] - points[9];
+    final thumb = points[4] - points[2];
+    if (![index, middle, thumb].every((v) => v.length2.isFinite && v.length2 > .00001)) return null;
+    final straightPair = index.length > palm * .63 && middle.length > palm * .65;
+    final longThumb = thumb.length > palm * .45;
+    index.normalize(); middle.normalize(); thumb.normalize();
+    final forward = straightPair && index.z > .36 && middle.z > .36 && index.dot(middle) > .75;
+    final reverse = longThumb && thumb.z < -.68 &&
+        (points[4] - points[8]).length > palm * .48 &&
+        (points[4] - points[12]).length > palm * .42;
+    final lean = (index.x + middle.x) * .5;
+    // A central dead zone keeps forward locomotion free of yaw jitter.
+    final turn = lean.sign * ((lean.abs() - .20) / .57).clamp(0.0, .85);
+    return VrMudraWalkDirection(forward: forward, reverse: reverse, turn: turn);
+  }
+}
 
 /// Complete stabilized topological + kinematic reading of a single hand
 /// extracted from MediaPipe 21-point landmarks (or coarse pose fallback).
@@ -38,7 +68,9 @@ class VrMudraHandReading {
     required this.middleRelativeToMcp,
     required this.palmScale,
     required this.hasFullLandmarks,
+    this.hasCurvedTipContact,
     this.indexMiddleSpreadOverride,
+    this.walkDirection,
   });
 
   factory VrMudraHandReading.untracked(ControllerHand hand) {
@@ -120,10 +152,44 @@ class VrMudraHandReading {
   final double palmScale;
   final bool hasFullLandmarks;
 
+  /// Local landmarks can report more than one touching fingertip. The compact
+  /// wire signature still carries the dominant finger for exact custom rules.
+  final bool? hasCurvedTipContact;
+
+  /// A straight fingertip brushing the thumb or a tightly curled finger tucked
+  /// into the palm is not a deliberate pinch. Check only the participating digit.
+  static bool _canPinch(VrDigitCurlState state, double curl) =>
+      state != VrDigitCurlState.extended && curl >= .24 && curl < .80;
+
+  /// Contact may persist while a newly opposing finger is still being
+  /// classified. Keep an existing command latched without starting a new one.
+  bool get hasFingertipContact =>
+      isTracked &&
+      signature.thumbContact != VrThumbContactChannel.none &&
+      signature.thumbContact != VrThumbContactChannel.palmCenter;
+
+  bool get isConfirmationPinch {
+    if (!hasFingertipContact) return false;
+    if (hasCurvedTipContact != null) return hasCurvedTipContact!;
+    // A compact sample has no fingertip coordinates to distinguish a fist
+    // with the thumb folded across its fingers from multiple opposing tips.
+    if (isFistStance && signature.thumb == VrDigitCurlState.folded) {
+      return false;
+    }
+    return switch (signature.thumbContact) {
+      VrThumbContactChannel.indexTip => _canPinch(signature.index, indexCurl),
+      VrThumbContactChannel.middleTip => _canPinch(signature.middle, middleCurl),
+      VrThumbContactChannel.ringTip => _canPinch(signature.ring, ringCurl),
+      VrThumbContactChannel.littleTip => _canPinch(signature.little, pinkyCurl),
+      VrThumbContactChannel.none || VrThumbContactChannel.palmCenter => false,
+    };
+  }
+
   /// Optional explicit scale-normalized index-middle tip separation for
   /// multi-view 2D/3D fusion where [indexRelativeToMcp] carries only the
   /// zero-centered Padacara Y/Z walk phase differential.
   final double? indexMiddleSpreadOverride;
+  final VrMudraWalkDirection? walkDirection;
 
   /// Unique ternary code index (`0 .. 242`) for this hand's 5-digit curl state.
   int get ternaryIndex => VrMudraCombinatorics.curlTernaryIndex(signature);
@@ -168,7 +234,7 @@ class VrMudraHandReading {
   bool get isFistStance => isTracked && signature.isTelarFist;
 }
 
-/// High-precision, jitter-resistant 5-digit eMudra topology reader for one hand.
+/// High-precision, jitter-resistant 5-digit vMudra topology reader for one hand.
 ///
 /// Combines 3D inter-phalangeal bend angles with scale-invariant tip-to-wrist
 /// ratios, applies exponential smoothing, and uses Schmitt-trigger hysteresis
@@ -260,7 +326,15 @@ class VrMudraTopologyReader {
 
     // Prefer true isotropic 3D metric worldLandmarks for all anatomical curl,
     // joint bend, thumb contact, and finger-walk differential vectors.
-    final geomPts = hasWorld21 ? worldLandmarks21 : landmarks21Normalized!;
+    final metricValid = hasWorld21 &&
+        VrCompactMudraSample.hasUsablePalmGeometry(worldLandmarks21);
+    if (!metricValid &&
+        (!hasNorm21 ||
+            !VrCompactMudraSample.hasUsablePalmGeometry(landmarks21Normalized))) {
+      reset();
+      return VrMudraHandReading.untracked(hand);
+    }
+    final geomPts = metricValid ? worldLandmarks21 : landmarks21Normalized!;
     final screenPts = hasNorm21 ? landmarks21Normalized : worldLandmarks21!;
     final geomWrist = geomPts[0];
     final geomMiddleMcp = geomPts[9];
@@ -318,27 +392,46 @@ class VrMudraTopologyReader {
     //    gated against straight-index open palms so flat hands never misfire 👌.
     final thumbTip = geomPts[4];
     var contact = VrThumbContactChannel.none;
-    var bestContactRatio = _lastThumbContact == VrThumbContactChannel.none
-        ? 0.34
-        : 0.40;
-    void checkTip(int tipIdx, VrThumbContactChannel channel, int digitIdx) {
-      final r = (thumbTip - geomPts[tipIdx]).length / palmScale;
-      final limit = _lastThumbContact == channel ? 0.40 : 0.34;
-      // An open straight finger (curl < 0.24) cannot form a real OK ring unless
-      // the tips are tightly pressed together (< 0.24 * palmScale).
-      if (digitIdx == 1 && _smoothedCurls[1] < 0.24 && r >= 0.24) return;
-      if (r < limit && r < bestContactRatio) {
-        bestContactRatio = r;
+    final palm2 = palmScale * palmScale;
+    var bestDistance2 = double.infinity;
+    var retainedDistance2 = double.infinity;
+    var hasCurvedTipContact = false;
+    void checkTip(int tipIdx, VrThumbContactChannel channel) {
+      final distance2 = thumbTip.distanceToSquared(geomPts[tipIdx]);
+      final retained = _lastThumbContact == channel;
+      final limit = retained ? .40 : .34;
+      if (!distance2.isFinite || distance2 >= limit * limit * palm2) return;
+      // A straight index passing near the thumb is not evidence of a ring.
+      if (tipIdx == 8 &&
+          _smoothedCurls[1] < .24 &&
+          distance2 >= .24 * .24 * palm2) {
+        return;
+      }
+      // 8, 12, 16, 20 map to curls 1..4. A nearer resting fingertip must not
+      // obscure a second finger deliberately opposing the thumb.
+      final digit = tipIdx ~/ 4 - 1;
+      if (VrMudraHandReading._canPinch(_digitStates[digit], rawCurls[digit]) &&
+          thumbTip.distanceToSquared(geomPalmCenter) >= .35 * .35 * palm2) {
+        hasCurvedTipContact = true;
+      }
+      if (retained) retainedDistance2 = distance2;
+      if (distance2 < bestDistance2) {
+        bestDistance2 = distance2;
         contact = channel;
       }
     }
 
-    checkTip(8, VrThumbContactChannel.indexTip, 1);
-    checkTip(12, VrThumbContactChannel.middleTip, 2);
-    checkTip(16, VrThumbContactChannel.ringTip, 3);
-    checkTip(20, VrThumbContactChannel.littleTip, 4);
+    checkTip(8, VrThumbContactChannel.indexTip);
+    checkTip(12, VrThumbContactChannel.middleTip);
+    checkTip(16, VrThumbContactChannel.ringTip);
+    checkTip(20, VrThumbContactChannel.littleTip);
+    // When fingertips overlap in an oblique view, a new finger must be
+    // appreciably closer than the held one. A clear switch takes one frame.
+    if (retainedDistance2.isFinite && bestDistance2 >= .81 * retainedDistance2) {
+      contact = _lastThumbContact;
+    }
     if (contact == VrThumbContactChannel.none &&
-        (thumbTip - geomPalmCenter).length / palmScale < 0.35) {
+        thumbTip.distanceToSquared(geomPalmCenter) < .35 * .35 * palm2) {
       contact = VrThumbContactChannel.palmCenter;
     }
     _lastThumbContact = contact;
@@ -433,6 +526,8 @@ class VrMudraTopologyReader {
       middleRelativeToMcp: (geomPts[12] - geomPts[9]) / palmScale,
       palmScale: palmScale,
       hasFullLandmarks: true,
+      hasCurvedTipContact: hasCurvedTipContact,
+      walkDirection: metricValid ? VrMudraWalkDirection.fromMetricPoints(worldLandmarks21) : null,
     );
   }
 
@@ -666,18 +761,14 @@ class VrMudraTopologyReader {
 
     final across = litMcp - idxMcp;
     final along = palm - wrist;
-    if (across.length2 < 1e-6 || along.length2 < 1e-6) {
-      return (zone: VrPalmOrientationZone.forward, wristRollRadians: 0.0);
-    }
-
     final roll = math.atan2(across.y, across.x);
-    final rawNormal = hand == ControllerHand.right
+    final n = hand == ControllerHand.right
         ? across.cross(along)
         : along.cross(across);
-    if (rawNormal.length2 < 1e-6) {
+    // This measures collinearity independently of palm size or distance.
+    if (n.length2 <= 1e-10 * across.length2 * along.length2) {
       return (zone: VrPalmOrientationZone.forward, wristRollRadians: roll);
     }
-    final n = rawNormal.normalized();
     final VrPalmOrientationZone zone;
     if (n.y.abs() >= n.x.abs() && n.y.abs() >= n.z.abs()) {
       zone = n.y > 0

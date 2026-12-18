@@ -1,4 +1,4 @@
-/// Combinatorial **eMudra** hand-gesture reader, Dhyana stacked-hand activation
+/// Combinatorial **vMudra** hand-gesture reader, Dhyana stacked-hand activation
 /// gate, Padacara finger-walk locomotion engine, and interactive catalog UI for
 /// the VRlizate SDK.
 library;

@@ -2,12 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math.dart' as vm;
+import 'package:vrlizate/vrlizate.dart' show VrDigitCurlState, VrThumbContactChannel;
 
 import 'vr_mudra_topology_reader.dart';
 
 /// Active locomotion sub-mode produced by [VrMudraFingerWalkDetector].
 enum VrMudraWalkMode {
-  /// No eMudra walking currently active.
+  /// No vMudra walking currently active.
   idle('Detenido'),
 
   /// **Padacara Finger-Walk**: Index + Middle fingers alternating like legs;
@@ -16,7 +17,8 @@ enum VrMudraWalkMode {
 
   /// **Prana Compass Cruise**: Left fist walk-lock + Right index finger
   /// compass pointing for steady hands-free cruising.
-  fistCompassCruise('Crucero brújula');
+  fistCompassCruise('Crucero brújula'),
+  directedWalk('Marcha dirigida');
 
   const VrMudraWalkMode(this.labelEs);
   final String labelEs;
@@ -34,6 +36,7 @@ class VrMudraWalkUpdate {
     required this.stepCount,
     required this.hasCompassSteering,
     required this.compassAngleRadians,
+    this.turnX = 0,
   });
 
   static const VrMudraWalkUpdate idle = VrMudraWalkUpdate(
@@ -70,6 +73,7 @@ class VrMudraWalkUpdate {
 
   /// Steering heading angle (`0` = straight forward, `+pi/2` = right, `-pi/2` = left).
   final double compassAngleRadians;
+  final double turnX;
 
   bool get isMoving =>
       mode != VrMudraWalkMode.idle &&
@@ -83,6 +87,7 @@ class VrMudraWalkUpdate {
       (other.intensity - intensity).abs() < 0.015 &&
       (other.steerX - steerX).abs() < 0.015 &&
       (other.forwardY - forwardY).abs() < 0.015 &&
+      (other.turnX - turnX).abs() < .015 &&
       other.stepCount == stepCount &&
       other.hasCompassSteering == hasCompassSteering;
 
@@ -146,8 +151,68 @@ class VrMudraFingerWalkDetector {
   int _lastPhaseSign = 0;
   int _stepCount = 0;
   double _stanceGraceRemaining = 0.0;
+  bool _usedCompass = false;
+
+  VrMudraHandReading? _lastDirectedReading;
+  int _direction = 0, _directionCaptures = 0;
+  double _directionSince = 0, _lastDirectionCapture = -1;
+
+  void _clearDirected() {
+    _lastDirectedReading = null;
+    _direction = _directionCaptures = 0;
+    _lastDirectionCapture = -1;
+  }
+
+  int _directionFor(VrMudraHandReading? h) {
+    final axis = h?.walkDirection;
+    if (h == null ||
+        axis == null ||
+        !h.isTracked ||
+        h.confidence < .55 ||
+        h.signature.thumbContact == VrThumbContactChannel.indexTip) {
+      return 0;
+    }
+    final pair = h.isFingerWalkStance && axis.forward;
+    if (axis.reverse &&
+        h.signature.thumb != VrDigitCurlState.folded &&
+        (pair || h.isFistStance)) {
+      return -1;
+    }
+    return pair ? 1 : 0;
+  }
+
+  VrMudraWalkUpdate? _updateDirected(VrMudraHandReading? a, VrMudraHandReading? b, double now) {
+    final da = _directionFor(a), db = _directionFor(b);
+    final reading = da != 0 ? a : b;
+    final direction = da != 0 ? da : db;
+    if (reading == null || direction == 0 || (da != 0 && db == -da)) {
+      _clearDirected();
+      return null;
+    }
+    final sameCapture = identical(reading, _lastDirectedReading);
+    if (direction != _direction || reading.hand != _lastDirectedReading?.hand ||
+        now - _lastDirectionCapture > .24 || now < _lastDirectionCapture) {
+      _direction = direction;
+      _directionSince = now;
+      _directionCaptures = 0;
+    }
+    if (!sameCapture) {
+      _directionCaptures++;
+      _lastDirectionCapture = now;
+    }
+    _lastDirectedReading = reading;
+    if (_directionCaptures < 3 || _lastDirectionCapture - _directionSince < .16) {
+      return VrMudraWalkUpdate.idle;
+    }
+    final speed = direction > 0 ? .54 : .38;
+    return VrMudraWalkUpdate(mode: VrMudraWalkMode.directedWalk, stanceReady:true,
+        intensity:speed, steerX:0, forwardY:direction * speed, turnX:reading.isFingerWalkStance ? reading.walkDirection!.turn : 0,
+        stepCount:_stepCount, hasCompassSteering:false, compassAngleRadians:0);
+  }
 
   void reset() {
+    _clearDirected();
+    _usedCompass = false;
     _prevRelativeDelta = null;
     _lastTimeSeconds = null;
     _smoothedIntensity = 0.0;
@@ -157,6 +222,8 @@ class VrMudraFingerWalkDetector {
 
   /// Immediately cuts locomotion momentum (e.g. when Abhaya open palm is shown).
   void brake() {
+    _clearDirected();
+    _usedCompass = false;
     _smoothedIntensity = 0.0;
     _prevRelativeDelta = null;
     _lastPhaseSign = 0;
@@ -182,6 +249,14 @@ class VrMudraFingerWalkDetector {
     final preferredWalk = handednessSwapped ? right : left;
     final preferredCompass = handednessSwapped ? left : right;
 
+    final directed = _updateDirected(preferredWalk, preferredCompass, timeSeconds);
+    if (directed != null) {
+      _usedCompass = false;
+      _smoothedIntensity = 0;
+      _prevRelativeDelta = null;
+      return directed;
+    }
+
     // Handedness-flip-proof resolution for 1D single-camera tracking:
     // MediaPipe dorsal view can occasionally flip Left <-> Right on a single
     // visible hand. If the preferred walk hand is not in ✌️ while the other
@@ -200,6 +275,16 @@ class VrMudraFingerWalkDetector {
     }
 
     final hasCompass = compassHand?.isIndexCompassStance == true;
+    final missingHeading = hasCompass &&
+        compassHand != null &&
+        (!compassHand.hasFullLandmarks ||
+            (compassHand.aimSteerX == 0 && compassHand.aimForwardY == 0));
+    if (missingHeading || (_usedCompass && !hasCompass)) {
+      // Losing the compass must not rotate residual motion toward gaze.
+      brake();
+      return VrMudraWalkUpdate.idle;
+    }
+    _usedCompass = hasCompass;
     final compassX = hasCompass ? compassHand!.aimSteerX : 0.0;
     final compassY = hasCompass ? compassHand!.aimForwardY : 1.0;
     final compassAngle = math.atan2(compassX, compassY);

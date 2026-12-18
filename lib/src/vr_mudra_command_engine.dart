@@ -6,9 +6,11 @@ import 'package:vrlizate/vrlizate.dart'
     show
         ControllerHand,
         VrCompactMudraSample,
-        VrEMudraCameraRole,
+        VrVMudraCameraRole,
+        VrVMudraEngine,
         VrGamepadStick,
         VrHandPosture,
+        VrThumbContactChannel,
         VrInputEvent,
         VrInputSource,
         VrInputType;
@@ -21,7 +23,7 @@ import 'vr_mudra_multiview_fusion.dart';
 import 'vr_mudra_topology_reader.dart';
 import 'vr_mudra_world_turn_detector.dart';
 
-/// Discrete command event fired once when an eMudra rule finishes its hold timer.
+/// Discrete command event fired once when a vMudra rule finishes its hold timer.
 @immutable
 class VrMudraCommandEvent {
   const VrMudraCommandEvent({
@@ -40,7 +42,7 @@ class VrMudraCommandEvent {
   final double timestampSeconds;
   final String? customPayload;
 
-  /// Translates this eMudra commit into a standard [VrInputEvent] when it maps
+  /// Translates this vMudra commit into a standard [VrInputEvent] when it maps
   /// directly to a core VRlizate input action.
   VrInputEvent? toVrInputEvent() {
     switch (action) {
@@ -48,49 +50,46 @@ class VrMudraCommandEvent {
         return VrInputEvent(
           type: VrInputType.select,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{'emudra': ruleId, 'action': action.name},
+          data: VrVMudraEngine.inputData(ruleId, {'action': action.name}),
         );
       case VrMudraSemanticAction.recenterView:
         return VrInputEvent(
           type: VrInputType.recenter,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{'emudra': ruleId, 'action': action.name},
+          data: VrVMudraEngine.inputData(ruleId, {'action': action.name}),
         );
       case VrMudraSemanticAction.backExit:
         return VrInputEvent(
           type: VrInputType.back,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{'emudra': ruleId, 'action': action.name},
+          data: VrVMudraEngine.inputData(ruleId, {'action': action.name}),
         );
       case VrMudraSemanticAction.jump:
         return VrInputEvent(
           type: VrInputType.buttonB,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{
-            'emudra': ruleId,
+          data: VrVMudraEngine.inputData(ruleId, {
             'action': action.name,
             'mudraJump': true,
-          },
+          }),
         );
       case VrMudraSemanticAction.anjaliGreet:
         return VrInputEvent(
           type: VrInputType.buttonY,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{
-            'emudra': ruleId,
+          data: VrVMudraEngine.inputData(ruleId, {
             'action': action.name,
             'anjaliGreet': true,
-          },
+          }),
         );
       case VrMudraSemanticAction.hakiniInvokeItzli:
         return VrInputEvent(
           type: VrInputType.buttonY,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{
-            'emudra': ruleId,
+          data: VrVMudraEngine.inputData(ruleId, {
             'action': action.name,
             'hakiniItzli': true,
-          },
+          }),
         );
       case VrMudraSemanticAction.toggleMenu:
       case VrMudraSemanticAction.togglePassthrough:
@@ -98,11 +97,10 @@ class VrMudraCommandEvent {
         return VrInputEvent(
           type: VrInputType.buttonY,
           source: VrInputSource.cameraHand,
-          data: <String, dynamic>{
-            'emudra': ruleId,
+          data: VrVMudraEngine.inputData(ruleId, {
             'action': action.name,
             if (customPayload != null) 'payload': customPayload,
-          },
+          }),
         );
     }
   }
@@ -163,12 +161,83 @@ class _HandCapture {
   int? _stamp;
   int? _holdStamp;
   List<VrCompactMudraSample>? _legacyRemote;
+  List<VrCompactMudraSample> _remote = const [];
+  List<vm.Vector3>? _localNorm, _localWorld;
+  double? _missingSeconds;
   double _poseTime = double.negativeInfinity;
   double holdTime = double.negativeInfinity;
   double seenAt = double.negativeInfinity;
   VrMudraHandReading? reading;
+  VrMudraMlpPrediction prediction = VrMudraMlpPrediction.untracked;
 
-  bool advance(VrMudraHandInput input, double now) {
+  // Display ticks still advance the gate, timers and locomotion. The model
+  // only needs a new prediction when a camera changes the stabilized pose.
+  VrMudraHandReading record(VrMudraHandReading next) {
+    _missingSeconds = 0;
+    reading = next;
+    prediction = VrMudraMlpClassifier.classifyReading(next);
+    return next;
+  }
+
+  // Keep filters warm through a dropout. Reset once, not on every empty tick.
+  bool needsFilterReset(double dt, double grace) {
+    final missing = _missingSeconds;
+    if (missing == null) return false;
+    reading = null;
+    prediction = VrMudraMlpPrediction.untracked;
+    _missingSeconds = missing + dt;
+    if (_missingSeconds! < grace) return false;
+    _missingSeconds = null;
+    _remote = const [];
+    _localNorm = _localWorld = null;
+    return true;
+  }
+
+  // A camera may disappear or change its vote between the oldest and
+  // newest capture. Compare compact observations by value as a peer may
+  // unpack the same wire data into a new object for each presentation.
+  static bool _sameVote(VrCompactMudraSample a, VrCompactMudraSample b) =>
+      identical(a, b) ||
+      a.cameraRole == b.cameraRole &&
+          a.hand == b.hand &&
+          a.confidence == b.confidence &&
+          a.hasDetailedDigits == b.hasDetailedDigits &&
+          a.thumbCurl == b.thumbCurl &&
+          a.indexCurl == b.indexCurl &&
+          a.middleCurl == b.middleCurl &&
+          a.ringCurl == b.ringCurl &&
+          a.pinkyCurl == b.pinkyCurl &&
+          a.thumbContact == b.thumbContact &&
+          a.palmZone == b.palmZone &&
+          a.palmX == b.palmX &&
+          a.palmY == b.palmY &&
+          a.palmDepthMeters == b.palmDepthMeters &&
+          a.aimSteerX == b.aimSteerX &&
+          a.aimForwardY == b.aimForwardY &&
+          a.indexMiddlePhaseY == b.indexMiddlePhaseY &&
+          a.indexMiddlePhaseZ == b.indexMiddlePhaseZ;
+
+  bool _sameViews(
+    List<VrCompactMudraSample> remote,
+    List<vm.Vector3>? norm,
+    List<vm.Vector3>? world,
+  ) {
+    if (remote.length != _remote.length) return false;
+    if (remote.isEmpty) return true;
+    for (var i = 0; i < remote.length; i++) {
+      if (!_sameVote(remote[i], _remote[i])) return false;
+    }
+    return listEquals(norm, _localNorm) && listEquals(world, _localWorld);
+  }
+
+  bool advance(
+    VrMudraHandInput input,
+    double now,
+    List<VrCompactMudraSample> remote,
+    List<vm.Vector3>? norm,
+    List<vm.Vector3>? world,
+    double grace,
+  ) {
     final stamp = input.captureTimestampMicros;
     if (stamp != null) {
       if (stamp < 0) {
@@ -199,10 +268,22 @@ class _HandCapture {
         holdTime = double.negativeInfinity;
       }
       // A slower camera can catch up without changing the newest timestamp.
-      if (!newPose && !newEvidence) return false;
+      if (!newPose && !newEvidence) {
+        // Reclassify a changed intermediate view without refreshing either
+        // the optical hold clock or the age of the last measured capture.
+        if (reading == null ||
+            now - seenAt > grace ||
+            _sameViews(remote, norm, world)) {
+          return false;
+        }
+      } else {
+        seenAt = now;
+      }
+      _remote = remote.isEmpty ? const [] : List.of(remote, growable: false);
+      _localNorm = remote.isEmpty ? null : norm;
+      _localWorld = remote.isEmpty ? null : world;
       _legacyRemote = null;
     } else {
-      final remote = input.remoteObservations;
       if ((!input.tracked ||
               input.landmarks21Normalized == null &&
                   input.worldLandmarks21 == null) &&
@@ -214,9 +295,8 @@ class _HandCapture {
       }
       _stamp = null;
       _holdStamp = null;
-      _poseTime = holdTime = now;
+      _poseTime = holdTime = seenAt = now;
     }
-    seenAt = now;
     return true;
   }
 
@@ -226,7 +306,11 @@ class _HandCapture {
     _stamp = null;
     _holdStamp = null;
     _legacyRemote = null;
+    _remote = const [];
+    _localNorm = _localWorld = null;
+    _missingSeconds = null;
     reading = null;
+    prediction = VrMudraMlpPrediction.untracked;
     _poseTime = holdTime = seenAt = double.negativeInfinity;
   }
 }
@@ -242,7 +326,7 @@ class VrMudraFrameState {
     required this.walk,
     this.worldTurn = VrMudraWorldTurnUpdate.idle,
     this.topology = VrMudraTrackingTopology.none,
-    this.activeCameras = const <VrEMudraCameraRole>{},
+    this.activeCameras = const <VrVMudraCameraRole>{},
     this.leftMlpPrediction = VrMudraMlpPrediction.untracked,
     this.rightMlpPrediction = VrMudraMlpPrediction.untracked,
     this.chargingRule,
@@ -259,7 +343,7 @@ class VrMudraFrameState {
     walk: VrMudraWalkUpdate.idle,
     worldTurn: VrMudraWorldTurnUpdate.idle,
     topology: VrMudraTrackingTopology.none,
-    activeCameras: const <VrEMudraCameraRole>{},
+    activeCameras: const <VrVMudraCameraRole>{},
   );
 
   final VrMudraGateState gate;
@@ -270,11 +354,11 @@ class VrMudraFrameState {
   /// Real-time Chakra-Turn bimanual world rotation ("Joystick de Mirar").
   final VrMudraWorldTurnUpdate worldTurn;
 
-  /// Active 1D / 2D / 3D multi-camera topology driving this frame's eMudra reading.
+  /// Active 1D / 2D / 3D multi-camera topology driving this frame's vMudra reading.
   final VrMudraTrackingTopology topology;
 
   /// Specific camera roles contributing valid hand observations this frame.
-  final Set<VrEMudraCameraRole> activeCameras;
+  final Set<VrVMudraCameraRole> activeCameras;
 
   /// Real-time HaGRID-v2-style Micro-MLP neural predictions (including
   /// `no_gesture` false-positive rejection probabilities) per hand.
@@ -287,10 +371,10 @@ class VrMudraFrameState {
   /// Hold progress (`0.0 .. 1.0`) for [chargingRule].
   final double chargingProgress;
 
-  /// Non-null on the exact frame a discrete eMudra action commits.
+  /// Non-null on the exact frame a discrete vMudra action commits.
   final VrMudraCommandEvent? triggeredEvent;
 
-  /// Short recent status banner (e.g. `'👌 Confirmar'`, `'🪷 eMudras ACTIVOS'`).
+  /// Short recent status banner (e.g. `'👌 Confirmar'`, `'🪷 vMudras ACTIVOS'`).
   final String? lastTriggeredBanner;
   final double lastTriggeredTimestampSeconds;
 
@@ -316,22 +400,33 @@ class VrMudraFrameState {
     );
   }
 
+  bool get isLooking => worldTurn.isTurning || walk.turnX != 0;
+
   /// Builds a standard right-stick [VrInputEvent] for Chakra-Turn world
   /// rotation (equivalent to the Right "MIRAR" Joystick).
   VrInputEvent toLookInputEvent() {
     return VrInputEvent(
       type: VrInputType.navigate,
       source: VrInputSource.cameraHand,
-      active: worldTurn.isTurning,
+      active: isLooking,
       data: <String, dynamic>{
         'stick': VrGamepadStick.right,
-        'x': worldTurn.isTurning ? worldTurn.lookX : 0.0,
+        'x': worldTurn.isTurning ? worldTurn.lookX : walk.turnX,
         'y': worldTurn.isTurning ? worldTurn.lookY : 0.0,
         'mudraLook': true,
         'mudraLookIntensity': worldTurn.intensity,
       },
     );
   }
+}
+
+/// A discrete action can fire again only after its pose has been released.
+/// Cooldowns alone cannot prevent a long hold from repeatedly toggling a menu.
+class _HeldCommand {
+  _HeldCommand(this.rule, this.lastMatchedAt);
+
+  final VrMudraRule rule;
+  double lastMatchedAt;
 }
 
 /// Real-time orchestrator combining:
@@ -345,6 +440,7 @@ class VrMudraCommandEngine {
     VrMudraGate? gate,
     VrMudraFingerWalkDetector? fingerWalk,
     VrMudraWorldTurnDetector? worldTurn,
+    VrRemoteCompassMapper? remoteCompassMapper,
     this.dropoutGraceSeconds = 0.28,
     this.handDropoutGraceSeconds = 0.26,
   }) : registry = registry ?? VrMudraActionRegistry(),
@@ -353,8 +449,14 @@ class VrMudraCommandEngine {
        worldTurn = worldTurn ?? VrMudraWorldTurnDetector(),
        _leftReader = VrMudraTopologyReader(hand: ControllerHand.left),
        _rightReader = VrMudraTopologyReader(hand: ControllerHand.right),
-       _leftMultiView = VrMultiViewMudraFusion(hand: ControllerHand.left),
-       _rightMultiView = VrMultiViewMudraFusion(hand: ControllerHand.right);
+       _leftMultiView = VrMultiViewMudraFusion(
+         hand: ControllerHand.left,
+         remoteCompassMapper: remoteCompassMapper,
+       ),
+       _rightMultiView = VrMultiViewMudraFusion(
+         hand: ControllerHand.right,
+         remoteCompassMapper: remoteCompassMapper,
+       );
 
   final VrMudraActionRegistry registry;
   final VrMudraGate gate;
@@ -390,15 +492,16 @@ class VrMudraCommandEngine {
   final _leftCapture = _HandCapture();
   final _rightCapture = _HandCapture();
   double? _lastCommandCapture;
+  bool _readingOnly = false;
+  bool _awaitingRelease = false;
   String? _chargingRuleId;
   double _chargingAccumSeconds = 0.0;
   double _chargingGraceRemaining = 0.0;
   String? _pendingSwitchRuleId;
   int _pendingSwitchFrames = 0;
-  double _leftDropSeconds = 0.0;
-  double _rightDropSeconds = 0.0;
   double? _lastTimeSeconds;
   final Map<String, double> _cooldownUntilByRuleId = <String, double>{};
+  final _heldCommands = <String, _HeldCommand>{};
   String? _lastBanner;
   double _lastBannerTime = -1e9;
 
@@ -420,9 +523,11 @@ class VrMudraCommandEngine {
   }
 
   void _clearTemporalState() {
+    _readingOnly = _awaitingRelease = false;
     _leftCapture.reset();
     _rightCapture.reset();
     _cooldownUntilByRuleId.clear();
+    _heldCommands.clear();
     _lastBanner = null;
     _lastBannerTime = -1e9;
     _leftReader.reset();
@@ -433,8 +538,6 @@ class VrMudraCommandEngine {
     fingerWalk.reset();
     worldTurn.reset();
     _clearCharging();
-    _leftDropSeconds = 0.0;
-    _rightDropSeconds = 0.0;
     _lastTimeSeconds = null;
   }
 
@@ -448,7 +551,7 @@ class VrMudraCommandEngine {
       _clearCharging();
     }
     final t = nowSeconds ?? _lastTimeSeconds ?? 0.0;
-    _lastBanner = armed ? '🪷 eMudras ACTIVOS' : '🪷 eMudras en espera';
+    _lastBanner = armed ? '🪷 vMudras ACTIVOS' : '🪷 vMudras en espera';
     _lastBannerTime = t;
     final prev = stateNotifier.value;
     stateNotifier.value = VrMudraFrameState(
@@ -488,11 +591,17 @@ class VrMudraCommandEngine {
   }
 
   /// Processes one hand-tracking frame and returns the updated [VrMudraFrameState].
+  ///
+  /// [readOnly] keeps the live catalog and recorder current while a modal
+  /// surface owns input. Call on every modal tick, including empty captures.
+  /// A pose held across dismissal must be released before it can act again.
   VrMudraFrameState update({
     VrMudraHandInput? leftInput,
     VrMudraHandInput? rightInput,
     required double timeSeconds,
     bool suppressed = false,
+    bool locomotionSuppressed = false,
+    bool readOnly = false,
   }) {
     if (_lastTimeSeconds != null && timeSeconds < _lastTimeSeconds!) {
       _clearTemporalState();
@@ -502,7 +611,35 @@ class VrMudraCommandEngine {
         : (timeSeconds - _lastTimeSeconds!).clamp(0.0, 0.20);
     _lastTimeSeconds = timeSeconds;
 
-    final activeCameras = <VrEMudraCameraRole>{};
+    if (readOnly && !_readingOnly) {
+      // Suppressing inputs alone leaves a partial gate hold in its grace
+      // period. Discard it without changing the user's armed preference.
+      gate.reset();
+      // The modal's own release guard takes over until dismissal.
+      _heldCommands.clear();
+      _clearCharging();
+      fingerWalk.reset();
+      worldTurn.reset();
+    }
+    _readingOnly = readOnly;
+    final previous = latestState;
+    // Only skip a settled standby state. Armed mode can have motion tails,
+    // pending commands or grace windows that must keep advancing.
+    if (!_awaitingRelease &&
+        leftInput == null &&
+        rightInput == null &&
+        !gate.isEffectiveArmed &&
+        !previous.isArmed &&
+        !previous.gate.justToggled &&
+        !previous.gate.stackedDetected &&
+        previous.gate.holdProgress == 0 &&
+        !previous.hasAnyTrackedHand &&
+        _leftCapture._missingSeconds == null &&
+        _rightCapture._missingSeconds == null &&
+        previous.lastTriggeredBanner == _lastBanner) {
+      return previous;
+    }
+    final activeCameras = <VrVMudraCameraRole>{};
 
     VrMudraHandReading resolveHand(
       ControllerHand hand,
@@ -512,62 +649,51 @@ class VrMudraCommandEngine {
     ) {
       final isLeft = hand == ControllerHand.left;
       final capture = isLeft ? _leftCapture : _rightCapture;
-      final remote = input == null
-          ? const <VrCompactMudraSample>[]
-          : input.remoteObservations
-                .where((o) => o.confidence >= 0.25)
-                .toList(growable: false);
+      final votes = input?.remoteObservations ?? const <VrCompactMudraSample>[];
+      bool usable(VrCompactMudraSample o) =>
+          o.hand == hand && o.confidence >= 0.25;
+      final remote = votes.isEmpty || votes.every(usable)
+          ? votes
+          : votes.where(usable).toList(growable: false);
       final hasLocalTracked =
           input != null && input.tracked && input.confidence >= 0.28;
 
+      final hasLocalNorm21 =
+          hasLocalTracked && input.landmarks21Normalized?.length == 21;
+      final hasLocalWorld21 =
+          hasLocalTracked && input.worldLandmarks21?.length == 21;
+      final hasLocal21 = hasLocalNorm21 || hasLocalWorld21;
       final hasPose = hasLocalTracked || remote.isNotEmpty;
-      final fresh = hasPose && capture.advance(input!, timeSeconds);
+      final fresh =
+          hasPose &&
+          capture.advance(
+            input!,
+            timeSeconds,
+            remote,
+            hasLocalNorm21 ? input.landmarks21Normalized : null,
+            hasLocalWorld21 ? input.worldLandmarks21 : null,
+            handDropoutGraceSeconds,
+          );
       if (!hasPose ||
           !fresh &&
               (capture.reading == null ||
                   timeSeconds - capture.seenAt > handDropoutGraceSeconds)) {
-        capture.reading = null;
-        // Keep the reader's median/EMA/hysteresis state warm across brief
-        // 1-3 frame MediaPipe dropouts instead of wiping to 0.5 arched noise.
-        if (isLeft) {
-          _leftDropSeconds += dt;
-          if (_leftDropSeconds >= handDropoutGraceSeconds) {
-            singleReader.reset();
-            multiView.reset();
-          }
-        } else {
-          _rightDropSeconds += dt;
-          if (_rightDropSeconds >= handDropoutGraceSeconds) {
-            singleReader.reset();
-            multiView.reset();
-          }
+        if (capture.needsFilterReset(dt, handDropoutGraceSeconds)) {
+          singleReader.reset();
+          multiView.reset();
         }
-        return VrMudraHandReading.untracked(hand);
+        return isLeft
+            ? VrMudraFrameState.idle.left
+            : VrMudraFrameState.idle.right;
       }
-
-      if (isLeft) {
-        _leftDropSeconds = 0.0;
-      } else {
-        _rightDropSeconds = 0.0;
-      }
-
-      final hasLocalNorm21 =
-          hasLocalTracked &&
-          input.landmarks21Normalized != null &&
-          input.landmarks21Normalized!.length == 21;
-      final hasLocalWorld21 =
-          hasLocalTracked &&
-          input.worldLandmarks21 != null &&
-          input.worldLandmarks21!.length == 21;
-      final hasLocal21 = hasLocalNorm21 || hasLocalWorld21;
 
       for (final o in remote) {
         activeCameras.add(o.cameraRole);
       }
       if (hasLocal21) {
-        activeCameras.add(VrEMudraCameraRole.visorUltraWide);
+        activeCameras.add(VrVMudraCameraRole.visorUltraWide);
       } else if (hasLocalTracked && remote.isEmpty) {
-        activeCameras.add(VrEMudraCameraRole.visorUltraWide);
+        activeCameras.add(VrVMudraCameraRole.visorUltraWide);
       }
 
       if (!fresh) return capture.reading!;
@@ -576,48 +702,59 @@ class VrMudraCommandEngine {
       // or remote-only seamless handoff when Visor loses sight!).
       if (remote.isNotEmpty) {
         final merged = <VrCompactMudraSample>[...remote];
-        double? localSpreadX;
+        double? localSpread;
+        VrMudraWalkDirection? localWalk;
         if (hasLocal21) {
           final normPts = hasLocalNorm21
               ? input.landmarks21Normalized!
               : input.worldLandmarks21!;
-          final worldPts = hasLocalWorld21 ? input.worldLandmarks21! : null;
-          merged.add(
-            VrCompactMudraSample.fromLandmarks21(
-              hand: hand,
-              cameraRole: VrEMudraCameraRole.visorUltraWide,
-              landmarks21Normalized: normPts,
-              worldLandmarks21: worldPts,
-              confidence: input.confidence,
-              palmDepthMeters: input.palmDepthMeters,
-            ),
+          final world = input.worldLandmarks21;
+          final metricPts =
+              world != null && VrCompactMudraSample.hasUsablePalmGeometry(world)
+              ? world
+              : null;
+          final observed = VrCompactMudraSample.fromLandmarks21(
+            hand: hand,
+            cameraRole: VrVMudraCameraRole.visorUltraWide,
+            landmarks21Normalized: normPts,
+            worldLandmarks21: metricPts,
+            confidence: input.confidence,
+            palmDepthMeters: input.palmDepthMeters,
           );
-          final spreadPts = worldPts ?? normPts;
-          final pScale = math.max(0.035, (spreadPts[9] - spreadPts[0]).length);
-          final relIdxX = (spreadPts[8].x - spreadPts[5].x) / pScale;
-          final relMidX = (spreadPts[12].x - spreadPts[9].x) / pScale;
-          localSpreadX = relIdxX - relMidX;
+          if (observed.hasDetailedDigits) {
+            merged.add(observed);
+            final pts = metricPts ?? normPts;
+            final scale = math.max(.025, pts[9].distanceTo(pts[0]));
+            final index = pts[8] - pts[5], middle = pts[12] - pts[9];
+            localSpread = index.distanceTo(middle) / scale;
+            localWalk = VrMudraWalkDirection.fromMetricPoints(metricPts);
+          }
         }
-        return capture.reading = multiView.fuse(
-          observations: merged,
-          headRelativeMetersOverride: input.headRelativeMeters,
-          localIndexMiddleSpreadX: localSpreadX,
+        return capture.record(
+          multiView.fuse(
+            observations: merged,
+            headRelativeMetersOverride: input.headRelativeMeters,
+            localIndexMiddleSpread: localSpread,
+            localWalkDirection: localWalk,
+          ),
         );
       }
 
       // Pure 1D Visor path (single smartphone, isotropic 3D worldLandmarks +
       // normalized 2D screen coordinates or coarse fallback).
       multiView.reset();
-      return capture.reading = singleReader.read(
-        tracked: input.tracked,
-        confidence: input.confidence,
-        landmarks21Normalized: input.landmarks21Normalized,
-        worldLandmarks21: input.worldLandmarks21,
-        headRelativeMeters: input.headRelativeMeters,
-        palmDepthMeters: input.palmDepthMeters,
-        coarsePosture: input.coarsePosture,
-        coarseOpenness: input.coarseOpenness,
-        coarsePinching: input.coarsePinching,
+      return capture.record(
+        singleReader.read(
+          tracked: input.tracked,
+          confidence: input.confidence,
+          landmarks21Normalized: input.landmarks21Normalized,
+          worldLandmarks21: input.worldLandmarks21,
+          headRelativeMeters: input.headRelativeMeters,
+          palmDepthMeters: input.palmDepthMeters,
+          coarsePosture: input.coarsePosture,
+          coarseOpenness: input.coarseOpenness,
+          coarsePinching: input.coarsePinching,
+        ),
       );
     }
 
@@ -633,10 +770,6 @@ class VrMudraCommandEngine {
       _rightReader,
       _rightMultiView,
     );
-    final topology = VrMudraTrackingTopology.fromCameras(activeCameras);
-    final camerasImmutable = Set<VrEMudraCameraRole>.unmodifiable(
-      activeCameras,
-    );
 
     final anjaliEnabled = registry.isRuleEnabled(
       VrStandardMudraCatalog.idAnjaliGreet,
@@ -650,6 +783,43 @@ class VrMudraCommandEngine {
       timeSeconds,
       handDropoutGraceSeconds,
     );
+
+    // Resolve optical state before suppressing input. Do not run the rule
+    // matcher on every modal tick. A short optical dropout is not a release.
+    if (readOnly) {
+      _awaitingRelease =
+          left.isTracked ||
+          right.isTracked ||
+          timeSeconds - _leftCapture.seenAt <= handDropoutGraceSeconds ||
+          timeSeconds - _rightCapture.seenAt <= handDropoutGraceSeconds;
+    } else if (_awaitingRelease) {
+      bool held(
+        VrMudraHandReading hand,
+        VrMudraHandInput? input,
+        _HandCapture capture,
+        bool hasEvidence,
+      ) {
+        if (!hand.isTracked) {
+          return timeSeconds - capture.seenAt <= handDropoutGraceSeconds;
+        }
+        return !hasEvidence ||
+            input?.coarsePinching == true ||
+            hand.isConfirmationPinch ||
+            hand.signature.thumbContact == VrThumbContactChannel.indexTip ||
+            hand.isFingerWalkStance ||
+            (hand.isFistStance && hand.walkDirection?.reverse == true);
+      }
+
+      _awaitingRelease =
+          held(left, leftInput, _leftCapture, leftEvidence) ||
+          held(right, rightInput, _rightCapture, rightEvidence) ||
+          (left.isFistStance && right.isIndexCompassStance) ||
+          (right.isFistStance && left.isIndexCompassStance) ||
+          gate.isHandsStacked(left: left, right: right) ||
+          _matchGeometricBimanualRule(left: left, right: right) != null ||
+          registry.matchBestRule(left: left, right: right) != null;
+    }
+    suppressed = suppressed || readOnly || _awaitingRelease;
 
     // 1. Always evaluate Dhyana Stacked-Hands Activation Gate first.
     final gateState = gate.update(
@@ -669,15 +839,13 @@ class VrMudraCommandEngine {
       fingerWalk.reset();
       worldTurn.reset();
       _lastBanner = gateState.armed
-          ? '🪷 eMudras ACTIVOS'
-          : '🪷 eMudras pausados';
+          ? '🪷 vMudras ACTIVOS'
+          : '🪷 vMudras pausados';
       _lastBannerTime = timeSeconds;
     }
 
-    // Evaluate ultra-compact Micro-MLP (`no_gesture` + 7 canonical primitives)
-    // on both stabilized hand readings (< 30 µs total).
-    final leftMlp = VrMudraMlpClassifier.classifyReading(left);
-    final rightMlp = VrMudraMlpClassifier.classifyReading(right);
+    final leftMlp = _leftCapture.prediction;
+    final rightMlp = _rightCapture.prediction;
 
     // If standby, suppressed, or currently charging the stacked-hands gate,
     // do not emit locomotion or discrete actions.
@@ -689,21 +857,14 @@ class VrMudraCommandEngine {
         worldTurn.reset();
       }
       _clearCharging();
-      final next = VrMudraFrameState(
+      return _publish(
         gate: gateState,
         left: left,
         right: right,
         walk: VrMudraWalkUpdate.idle,
         worldTurn: VrMudraWorldTurnUpdate.idle,
-        topology: topology,
-        activeCameras: camerasImmutable,
-        leftMlpPrediction: leftMlp,
-        rightMlpPrediction: rightMlp,
-        lastTriggeredBanner: _lastBanner,
-        lastTriggeredTimestampSeconds: _lastBannerTime,
+        activeCameras: activeCameras,
       );
-      stateNotifier.value = next;
-      return next;
     }
 
     // 2. Evaluate Padacara Finger-Walk + Index Compass (and Fist+Compass cruise).
@@ -712,7 +873,7 @@ class VrMudraCommandEngine {
       right: right,
       timeSeconds: timeSeconds,
       handednessSwapped: registry.handednessSwapped,
-      suppressed: suppressed,
+      suppressed: suppressed || locomotionSuppressed,
     );
 
     // 2b. Evaluate Chakra-Turn bimanual world rotation ("Joystick de Mirar"):
@@ -723,16 +884,40 @@ class VrMudraCommandEngine {
       right: right,
       timeSeconds: timeSeconds,
       handednessSwapped: registry.handednessSwapped,
-      suppressed: suppressed || walkUpdate.isMoving,
+      suppressed: suppressed || locomotionSuppressed || walkUpdate.isMoving,
     );
 
-    // 3. Evaluate geometric bimanual mystical eMudras (Anjali Namaste & Hakini
+    // 3. Evaluate geometric bimanual mystical vMudras (Anjali Namaste & Hakini
     //    Itzli Sphere) first, then fall back to standard/custom discrete rules.
     VrMudraRule? candidate = _matchGeometricBimanualRule(
       left: left,
       right: right,
     );
     candidate ??= registry.matchBestRule(left: left, right: right);
+
+    // Check the raw pose before motion and classifier vetoes. Neither a veto,
+    // a brief loss of tracking nor a higher-priority command releases a hold.
+    // Independent commands and continuous locomotion remain available.
+    if (_heldCommands.isNotEmpty) {
+      final bestId = candidate?.id;
+      _heldCommands.removeWhere((id, held) {
+        final geometric = id == VrStandardMudraCatalog.idAnjaliGreet ||
+            id == VrStandardMudraCatalog.idHakiniItzli;
+        if (id == bestId ||
+            (held.rule.isStandardGyan &&
+                (left.hasFingertipContact || right.hasFingertipContact)) ||
+            (!geometric &&
+                held.rule.matches(
+                  left: left,
+                  right: right,
+                  handednessSwapped: registry.handednessSwapped,
+                ))) {
+          held.lastMatchedAt = timeSeconds;
+          return false;
+        }
+        return timeSeconds - held.lastMatchedAt > handDropoutGraceSeconds;
+      });
+    }
 
     // While Chakra-Turn is actively engaged (Left 👌 + Right hand rotating world),
     // never misfire single-hand Gyan Confirm on that left OK ring.
@@ -790,7 +975,8 @@ class VrMudraCommandEngine {
 
     if (allowCandidate) {
       final cooldownUntil = _cooldownUntilByRuleId[candidate.id] ?? -1e9;
-      if (timeSeconds >= cooldownUntil) {
+      if (timeSeconds >= cooldownUntil &&
+          !_heldCommands.containsKey(candidate.id)) {
         final stamp = captureTime!;
         final previous = _lastCommandCapture;
         if (previous == null || stamp > previous) {
@@ -841,6 +1027,7 @@ class VrMudraCommandEngine {
           );
           _cooldownUntilByRuleId[activeRule.id] =
               timeSeconds + (activeRule.cooldown.inMilliseconds / 1000.0);
+          _heldCommands[activeRule.id] = _HeldCommand(activeRule, timeSeconds);
           _lastBanner = '${activeRule.emoji} ${activeRule.shortLabelEs}';
           _lastBannerTime = timeSeconds;
           _clearCharging();
@@ -872,19 +1059,78 @@ class VrMudraCommandEngine {
       _clearCharging();
     }
 
-    final next = VrMudraFrameState(
+    return _publish(
       gate: gateState,
       left: left,
       right: right,
       walk: walkUpdate,
       worldTurn: worldTurnUpdate,
-      topology: topology,
-      activeCameras: camerasImmutable,
-      leftMlpPrediction: leftMlp,
-      rightMlpPrediction: rightMlp,
+      activeCameras: activeCameras,
       chargingRule: activeChargingRule,
       chargingProgress: activeProgress,
       triggeredEvent: triggered,
+    );
+  }
+
+  // The scene consumes update() on every tick. Only notify HUD listeners
+  // when a capture, a timer, an edge event, or the navigation output changes.
+  VrMudraFrameState _publish({
+    required VrMudraGateState gate,
+    required VrMudraHandReading left,
+    required VrMudraHandReading right,
+    required VrMudraWalkUpdate walk,
+    required VrMudraWorldTurnUpdate worldTurn,
+    required Set<VrVMudraCameraRole> activeCameras,
+    VrMudraRule? chargingRule,
+    double chargingProgress = 0,
+    VrMudraCommandEvent? triggeredEvent,
+  }) {
+    final prev = latestState;
+    final sameCameras = setEquals(activeCameras, prev.activeCameras);
+    if (triggeredEvent == null &&
+        prev.triggeredEvent == null &&
+        identical(prev.left, left) &&
+        identical(prev.right, right) &&
+        identical(prev.leftMlpPrediction, _leftCapture.prediction) &&
+        identical(prev.rightMlpPrediction, _rightCapture.prediction) &&
+        sameCameras &&
+        prev.gate == gate &&
+        prev.gate.holdProgress == gate.holdProgress &&
+        identical(prev.chargingRule, chargingRule) &&
+        prev.chargingProgress == chargingProgress &&
+        prev.lastTriggeredBanner == _lastBanner &&
+        prev.lastTriggeredTimestampSeconds == _lastBannerTime &&
+        // Walk and turn == use visual tolerances. Never suppress exact axis
+        // changes, including the final zero that stops navigation.
+        prev.walk == walk &&
+        prev.walk.intensity == walk.intensity &&
+        prev.walk.steerX == walk.steerX &&
+        prev.walk.forwardY == walk.forwardY &&
+        prev.walk.turnX == walk.turnX &&
+        prev.walk.compassAngleRadians == walk.compassAngleRadians &&
+        !prev.worldTurn.active &&
+        !worldTurn.active &&
+        prev.worldTurn.modifierHeld == worldTurn.modifierHeld &&
+        prev.worldTurn.cumulativeYawRadians == worldTurn.cumulativeYawRadians) {
+      return prev;
+    }
+    final next = VrMudraFrameState(
+      gate: gate,
+      left: left,
+      right: right,
+      walk: walk,
+      worldTurn: worldTurn,
+      topology: sameCameras
+          ? prev.topology
+          : VrMudraTrackingTopology.fromCameras(activeCameras),
+      activeCameras: sameCameras
+          ? prev.activeCameras
+          : Set<VrVMudraCameraRole>.unmodifiable(activeCameras),
+      leftMlpPrediction: _leftCapture.prediction,
+      rightMlpPrediction: _rightCapture.prediction,
+      chargingRule: chargingRule,
+      chargingProgress: chargingProgress,
+      triggeredEvent: triggeredEvent,
       lastTriggeredBanner: _lastBanner,
       lastTriggeredTimestampSeconds: _lastBannerTime,
     );
@@ -904,6 +1150,9 @@ class VrMudraCommandEngine {
   ) {
     final handednessSwapped = registry.handednessSwapped;
     final VrMudraMlpClass? expected = switch (rule.id) {
+      // The model only knows index rings with open outer fingers. The standard
+      // command instead verifies the contacting fingertip on this same hand.
+      VrStandardMudraCatalog.idGyanConfirm when rule.isStandardGyan => null,
       VrStandardMudraCatalog.idGyanConfirm => VrMudraMlpClass.gyan,
       VrStandardMudraCatalog.idMerudandaJump => VrMudraMlpClass.shikhara,
       VrStandardMudraCatalog.idAgniMenu => VrMudraMlpClass.agni,
@@ -929,9 +1178,8 @@ class VrMudraCommandEngine {
         rightCapture.hasHoldAt(timeSeconds, handDropoutGraceSeconds) &&
         (expected == null || !effRightMlp.vetoesClass(expected));
     if (rule.matchEitherHand) {
-      final pattern = rule.leftPattern ?? rule.rightPattern!;
-      final l = leftOk && pattern.matchesSignature(effLeft.signature);
-      final r = rightOk && pattern.matchesSignature(effRight.signature);
+      final l = leftOk && rule.matchesEitherHandReading(effLeft);
+      final r = rightOk && rule.matchesEitherHandReading(effRight);
       if (l && r) return math.max(leftTime, rightTime);
       if (l) return leftTime;
       return r ? rightTime : null;

@@ -138,7 +138,183 @@ VrMudraHandInput _inputFromWorld(
 }
 
 void main() {
-  group('1D Smartphone eMudra Video-Replay & Precision Bench (NEON-043)', () {
+  group('1D Smartphone vMudra Video-Replay & Precision Bench (NEON-043)', () {
+    test('a curved thumb-index pinch selects across palm rotations and free-finger postures', () {
+      for (final hand in ControllerHand.values) {
+        for (final yaw in [-1.40, 0.0, 1.40]) {
+          for (var free = 0; free < 8; free++) {
+            final pose = _worldHand(
+              hand: hand,
+              thumbIndexRing: true,
+              middleExt: free & 1 != 0,
+              ringExt: free & 2 != 0,
+              pinkyExt: free & 4 != 0,
+            );
+            final rotation = vm.Matrix3.rotationY(yaw);
+            final world = pose.map(rotation.transformed).toList();
+            final engine = VrMudraCommandEngine()
+              ..setArmed(true, nowSeconds: 0);
+            final events = <VrMudraSemanticAction>[];
+            for (var frame = 0; frame < 16; frame++) {
+              final input = _inputFromWorld(world);
+              final state = engine.update(
+                leftInput: hand == ControllerHand.left ? input : null,
+                rightInput: hand == ControllerHand.right ? input : null,
+                timeSeconds: .1 + frame * .04,
+              );
+              if (state.triggeredEvent case final event?) {
+                events.add(event.action);
+              }
+            }
+            expect(events, [
+              VrMudraSemanticAction.confirmSelect,
+            ], reason: 'hand=$hand, yaw=$yaw, free fingers=$free');
+            engine.dispose();
+          }
+        }
+      }
+    });
+
+    test('one or more curved fingertips can confirm with either hand', () {
+      for (final hand in ControllerHand.values) {
+        for (final tips in const [
+          [8],
+          [12],
+          [16],
+          [20],
+          [8, 12],
+          [12, 16, 20],
+        ]) {
+          final world = _worldHand(
+            hand: hand,
+            indexExt: true,
+            middleExt: true,
+            ringExt: true,
+            pinkyExt: true,
+          );
+          final tip = vm.Vector3(0, -.015, -.026);
+          for (final i in tips) {
+            final base = world[i - 3];
+            world[i - 2] = base + vm.Vector3(0, -.034, -.010);
+            world[i - 1] = (base + tip) * .5 + vm.Vector3(0, -.025, -.010);
+            world[i] = tip + vm.Vector3(.001 * (i - 12), 0, 0);
+          }
+          world[4] = tip;
+          final engine = VrMudraCommandEngine()..setArmed(true);
+          addTearDown(engine.dispose);
+          var confirmations = 0;
+          for (var i = 0; i < 20; i++) {
+            final input = _inputFromWorld(world);
+            final frame = engine.update(
+              leftInput: hand == ControllerHand.left ? input : null,
+              rightInput: hand == ControllerHand.right ? input : null,
+              timeSeconds: i * .04,
+            );
+            final reading = hand == ControllerHand.left ? frame.left : frame.right;
+            expect(reading.isConfirmationPinch, isTrue, reason: '$hand $tips');
+            if (!tips.contains(8)) {
+              expect(
+                VrStandardMudraCatalog.gyanPinch.matchesSignature(reading.signature),
+                isFalse,
+              );
+            }
+            if (frame.triggeredEvent case final event?) {
+              expect(event.action, VrMudraSemanticAction.confirmSelect);
+              confirmations++;
+            }
+          }
+          expect(confirmations, 1, reason: '$hand $tips');
+        }
+      }
+    });
+
+    test(
+      'a curved index with only tucked fingertip or missing contact does not select',
+      () {
+        final ring = _worldHand(
+          hand: ControllerHand.right,
+          thumbIndexRing: true,
+        );
+        for (final thumbTip in [
+          ring[12],
+          ring[16],
+          ring[20],
+          ring[8] + vm.Vector3(0, 0, -0.07),
+        ]) {
+          final world = [...ring]..[4] = thumbTip;
+          final engine = VrMudraCommandEngine()..setArmed(true, nowSeconds: 0);
+          for (var frame = 0; frame < 16; frame++) {
+            final state = engine.update(
+              rightInput: _inputFromWorld(world),
+              timeSeconds: .1 + frame * .04,
+            );
+            expect(
+              state.chargingRule?.action,
+              isNot(VrMudraSemanticAction.confirmSelect),
+            );
+            expect(
+              state.triggeredEvent?.action,
+              isNot(VrMudraSemanticAction.confirmSelect),
+            );
+          }
+          engine.dispose();
+        }
+      },
+    );
+
+    test(
+      'specific poses, stable ties and catalog changes resolve immediately',
+      () {
+        final world = _worldHand(
+          hand: ControllerHand.right,
+          thumbIndexRing: true,
+        );
+        final hand = VrMudraTopologyReader(hand: ControllerHand.right).read(
+          tracked: true,
+          confidence: .95,
+          worldLandmarks21: world,
+          landmarks21Normalized: _normFromWorld(world),
+        );
+        final standard = VrStandardMudraCatalog.defaults().firstWhere(
+          (r) => r.id == VrStandardMudraCatalog.idGyanConfirm,
+        );
+        final registry = VrMudraActionRegistry(initialRules: [standard]);
+        String? best() => registry.matchBestRule(left: null, right: hand)?.id;
+        VrMudraRule exact(String id) => VrMudraRule(
+          id: id,
+          nameEs: id,
+          shortLabelEs: id,
+          descriptionEs: '',
+          emoji: '',
+          action: VrMudraSemanticAction.customCommand,
+          isCustom: true,
+          rightPattern: VrMudraHandPattern.fromExactSignature(
+            hand.signature,
+            includePalmZone: true,
+          ),
+          priority: standard.priority,
+        );
+        expect(best(), standard.id);
+        registry.registerRule(exact('first'));
+        registry.registerRule(exact('second'));
+        expect(best(), 'first');
+        registry.setRuleEnabled('first', false);
+        expect(best(), 'second');
+        registry.setRuleEnabled('first', true);
+        expect(best(), 'first');
+        registry.setHandednessSwapped(true);
+        expect(best(), standard.id);
+        registry.setHandednessSwapped(false);
+        registry.removeRule('first');
+        expect(best(), 'second');
+        registry.registerRule(exact('second').copyWith(priority: 0));
+        expect(best(), standard.id);
+        registry.resetToDefaults();
+        expect(best(), standard.id);
+        registry.dispose();
+      },
+    );
+
     test(
       'Video 00:13 / 00:16 / 00:58: open & oblique semi-open palms produce ZERO false 👌 Confirmar triggers',
       () {
@@ -222,7 +398,7 @@ void main() {
     );
 
     test(
-      'Full 6-Core 1D eMudra End-to-End Session Bench achieves 6/6 recall with 0 cross-triggers',
+      'Full 6-Core 1D vMudra End-to-End Session Bench achieves 6/6 recall with 0 cross-triggers',
       () {
         final engine = VrMudraCommandEngine();
         var t = 0.0;

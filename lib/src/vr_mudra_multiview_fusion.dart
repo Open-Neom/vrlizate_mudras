@@ -6,14 +6,14 @@ import 'package:vrlizate/vrlizate.dart'
         ControllerHand,
         VrCompactMudraSample,
         VrDigitCurlState,
-        VrEMudraCameraRole,
+        VrVMudraCameraRole,
         VrHandMudraSignature,
         VrPalmOrientationZone,
         VrThumbContactChannel;
 
 import 'vr_mudra_topology_reader.dart';
 
-/// Active multi-device vision topology currently powering eMudra recognition.
+/// Active multi-device vision topology currently powering vMudra recognition.
 enum VrMudraTrackingTopology {
   none(shortTag: '—', labelEs: 'Sin cámara activa'),
   oneDeviceVisor(shortTag: '1D', labelEs: '1D · Visor'),
@@ -39,10 +39,10 @@ enum VrMudraTrackingTopology {
       this == threeDeviceTriCamera;
 
   /// Resolves the canonical `1D / 2D / 3D` topology from the active camera set.
-  static VrMudraTrackingTopology fromCameras(Set<VrEMudraCameraRole> cameras) {
-    final hasVisor = cameras.contains(VrEMudraCameraRole.visorUltraWide);
-    final hasJoy = cameras.contains(VrEMudraCameraRole.joystickUpward);
-    final hasPc = cameras.contains(VrEMudraCameraRole.desktopFaro);
+  static VrMudraTrackingTopology fromCameras(Set<VrVMudraCameraRole> cameras) {
+    final hasVisor = cameras.contains(VrVMudraCameraRole.visorUltraWide);
+    final hasJoy = cameras.contains(VrVMudraCameraRole.joystickUpward);
+    final hasPc = cameras.contains(VrVMudraCameraRole.desktopFaro);
     if (hasVisor && hasJoy && hasPc) return threeDeviceTriCamera;
     if (hasVisor && hasJoy) return twoDeviceVisorJoystick;
     if (hasVisor && hasPc) return twoDeviceVisorDesktop;
@@ -54,7 +54,13 @@ enum VrMudraTrackingTopology {
   }
 }
 
-/// Per-digit multi-view eMudra sensor fusion for a single hand across up to
+/// Maps an optical index direction to the visor's steering plane (+X right,
+/// +Y forward). Return null if the camera is not currently registered.
+/// A camera's position alone does not determine its optical orientation.
+typedef VrRemoteCompassMapper =
+    ({double x, double y})? Function(VrCompactMudraSample observation);
+
+/// Per-digit multi-view vMudra sensor fusion for a single hand across up to
 /// three complementary viewpoints:
 /// - **`C1` (`visorUltraWide`)**: dorsal egocentric view (strongest on Index
 ///   Compass direction & close depth).
@@ -71,11 +77,13 @@ class VrMultiViewMudraFusion {
     required this.hand,
     this.curlSmoothingAlpha = 0.48,
     this.aimSmoothingAlpha = 0.40,
+    this.remoteCompassMapper,
   });
 
   final ControllerHand hand;
   final double curlSmoothingAlpha;
   final double aimSmoothingAlpha;
+  final VrRemoteCompassMapper? remoteCompassMapper;
 
   final List<double> _smoothedCurls = <double>[0.5, 0.5, 0.5, 0.5, 0.5];
   final List<VrDigitCurlState> _digitStates = <VrDigitCurlState>[
@@ -87,7 +95,7 @@ class VrMultiViewMudraFusion {
   ];
   bool _initialized = false;
   double _smoothedAimX = 0.0;
-  double _smoothedAimY = 1.0;
+  double _smoothedAimY = 0.0;
 
   void reset() {
     _initialized = false;
@@ -96,19 +104,21 @@ class VrMultiViewMudraFusion {
       _digitStates[i] = VrDigitCurlState.arched;
     }
     _smoothedAimX = 0.0;
-    _smoothedAimY = 1.0;
+    _smoothedAimY = 0.0;
   }
 
   /// Fuses one or more [observations] (from `C1`, `C3`, and/or `C_PC`) for
   /// [hand] into a single stabilized [VrMudraHandReading].
   ///
-  /// When [localIndexMiddleSpreadX] is provided from the Visor's 21-pt skeleton,
-  /// it preserves exact lateral index-middle separation for the Micro-MLP
-  /// `no_gesture` classifier without altering `walkY`/`walkZ` Padacara cadence.
+  /// [localIndexMiddleSpread] is the measured 3D separation of the two
+  /// knuckle-relative tips. The legacy X-only argument remains available
+  /// for callers providing a lateral separation.
   VrMudraHandReading fuse({
     required List<VrCompactMudraSample> observations,
     vm.Vector3? headRelativeMetersOverride,
     double? localIndexMiddleSpreadX,
+    double? localIndexMiddleSpread,
+    VrMudraWalkDirection? localWalkDirection,
   }) {
     final valid = observations
         .where((o) => o.confidence >= 0.25)
@@ -122,6 +132,7 @@ class VrMultiViewMudraFusion {
     var wSumCurl = 0.0;
     var c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0, c4 = 0.0;
     var wSumAim = 0.0;
+    VrCompactMudraSample? strongestPose;
     var aimXAcc = 0.0, aimYAcc = 0.0;
     var wSumWalk = 0.0;
     var walkYAcc = 0.0, walkZAcc = 0.0;
@@ -139,9 +150,9 @@ class VrMultiViewMudraFusion {
       if (obs.confidence > peakConfidence) peakConfidence = obs.confidence;
 
       final curlRoleWeight = switch (obs.cameraRole) {
-        VrEMudraCameraRole.desktopFaro => 1.25,
-        VrEMudraCameraRole.joystickUpward => 1.20,
-        VrEMudraCameraRole.visorUltraWide => 1.00,
+        VrVMudraCameraRole.desktopFaro => 1.25,
+        VrVMudraCameraRole.joystickUpward => 1.20,
+        VrVMudraCameraRole.visorUltraWide => 1.00,
       };
       final wCurl = obs.confidence * curlRoleWeight * detailFactor;
       wSumCurl += wCurl;
@@ -153,15 +164,15 @@ class VrMultiViewMudraFusion {
 
       // Palmar upward Joystick (`C3`) excels on occluded thumb-to-finger contact!
       final contactRoleWeight = switch (obs.cameraRole) {
-        VrEMudraCameraRole.joystickUpward => 1.48,
-        VrEMudraCameraRole.desktopFaro => 1.18,
-        VrEMudraCameraRole.visorUltraWide => 0.85,
+        VrVMudraCameraRole.joystickUpward => 1.48,
+        VrVMudraCameraRole.desktopFaro => 1.18,
+        VrVMudraCameraRole.visorUltraWide => 0.85,
       };
       final wContact = obs.confidence * contactRoleWeight * detailFactor;
       // Non-none contacts get a mild disocclusion priority when palmar camera sees contact.
       final contactBoost =
           obs.thumbContact != VrThumbContactChannel.none &&
-              obs.cameraRole == VrEMudraCameraRole.joystickUpward
+              obs.cameraRole == VrVMudraCameraRole.joystickUpward
           ? 1.18
           : 1.0;
       contactVotes[obs.thumbContact] =
@@ -170,23 +181,39 @@ class VrMultiViewMudraFusion {
       palmZoneVotes[obs.palmZone] =
           (palmZoneVotes[obs.palmZone] ?? 0.0) + wCurl;
 
-      // Index Compass direction: Visor (`C1`) is aligned 1:1 with VR horizon.
-      final aimRoleWeight = switch (obs.cameraRole) {
-        VrEMudraCameraRole.visorUltraWide => 1.32,
-        VrEMudraCameraRole.desktopFaro => 1.15,
-        VrEMudraCameraRole.joystickUpward => 0.88,
-      };
-      final wAim = obs.confidence * aimRoleWeight * detailFactor;
-      wSumAim += wAim;
-      aimXAcc += obs.aimSteerX * wAim;
-      aimYAcc += obs.aimForwardY * wAim;
+      // The wire directions are camera-local. An unregistered side view
+      // can still improve posture, contact, and cadence but cannot steer.
+      if (obs.hasDetailedDigits) {
+        if (strongestPose == null ||
+            obs.confidence > strongestPose.confidence) {
+          strongestPose = obs;
+        }
+        final aim = obs.cameraRole == VrVMudraCameraRole.visorUltraWide
+            ? (x: obs.aimSteerX, y: obs.aimForwardY)
+            : remoteCompassMapper?.call(obs);
+        if (aim != null) {
+          final norm = math.sqrt(aim.x * aim.x + aim.y * aim.y);
+          if (norm.isFinite && norm > .05) {
+            final weight =
+                obs.confidence *
+                switch (obs.cameraRole) {
+                  VrVMudraCameraRole.visorUltraWide => 1.32,
+                  VrVMudraCameraRole.desktopFaro => 1.15,
+                  VrVMudraCameraRole.joystickUpward => 0.88,
+                };
+            wSumAim += weight;
+            aimXAcc += aim.x / norm * weight;
+            aimYAcc += aim.y / norm * weight;
+          }
+        }
+      }
 
       // Padacara Finger-Walk phase: detailed cameras only (coarse has zero phase).
       if (obs.hasDetailedDigits) {
         final walkRoleWeight = switch (obs.cameraRole) {
-          VrEMudraCameraRole.joystickUpward => 1.30,
-          VrEMudraCameraRole.desktopFaro => 1.15,
-          VrEMudraCameraRole.visorUltraWide => 1.00,
+          VrVMudraCameraRole.joystickUpward => 1.30,
+          VrVMudraCameraRole.desktopFaro => 1.15,
+          VrVMudraCameraRole.visorUltraWide => 1.00,
         };
         final wWalk = obs.confidence * walkRoleWeight;
         wSumWalk += wWalk;
@@ -197,9 +224,9 @@ class VrMultiViewMudraFusion {
       // Palm framing: Desktop Faro (`C_PC`) excels on wide bimanual framing,
       // Visor (`C1`) excels on close metric depth.
       final palmRoleWeight = switch (obs.cameraRole) {
-        VrEMudraCameraRole.desktopFaro => 1.35,
-        VrEMudraCameraRole.visorUltraWide => 1.25,
-        VrEMudraCameraRole.joystickUpward => 1.00,
+        VrVMudraCameraRole.desktopFaro => 1.35,
+        VrVMudraCameraRole.visorUltraWide => 1.25,
+        VrVMudraCameraRole.joystickUpward => 1.00,
       };
       final wPalm = obs.confidence * palmRoleWeight;
       wSumPalm += wPalm;
@@ -216,7 +243,6 @@ class VrMultiViewMudraFusion {
       (c4 / wSumCurl).clamp(0.0, 1.0),
     ];
 
-    final wasInitialized = _initialized;
     if (!_initialized) {
       for (var i = 0; i < 5; i++) {
         _smoothedCurls[i] = rawCurls[i];
@@ -256,8 +282,12 @@ class VrMultiViewMudraFusion {
 
     // Fused Index Compass direction.
     final rawAimX = wSumAim > 1e-6 ? aimXAcc / wSumAim : 0.0;
-    final rawAimY = wSumAim > 1e-6 ? aimYAcc / wSumAim : 1.0;
-    if (!wasInitialized) {
+    final rawAimY = wSumAim > 1e-6 ? aimYAcc / wSumAim : 0.0;
+    // Drop the old direction immediately on loss or cancellation. The first
+    // registered reading then seeds the filter without a stale turn.
+    if (rawAimX * rawAimX + rawAimY * rawAimY <= .05 * .05) {
+      _smoothedAimX = _smoothedAimY = 0;
+    } else if (_smoothedAimX == 0 && _smoothedAimY == 0) {
       _smoothedAimX = rawAimX;
       _smoothedAimY = rawAimY;
     } else {
@@ -273,7 +303,19 @@ class VrMultiViewMudraFusion {
         : 0.0;
     final aimY = aimNorm > 0.05
         ? (_smoothedAimY / aimNorm).clamp(-1.0, 1.0)
-        : 1.0;
+        : 0.0;
+    // Keep a camera-space feature for the posture classifier even when
+    // the steering axes are deliberately neutral.
+    final poseDirection = aimNorm > .05
+        ? vm.Vector3(aimX, aimY, 0)
+        : vm.Vector3(
+            strongestPose?.aimSteerX ?? 0,
+            strongestPose?.aimForwardY ?? 1,
+            0,
+          );
+    if (!poseDirection.length2.isFinite || poseDirection.length2 < .0025) {
+      poseDirection.setValues(0, 1, 0);
+    }
 
     final palmX = (palmXAcc / wSumPalm).clamp(0.0, 1.0);
     final palmY = (palmYAcc / wSumPalm).clamp(0.0, 1.0);
@@ -329,7 +371,9 @@ class VrMultiViewMudraFusion {
     // Micro-MLP `imSpread` feature stays calibrated in 2D/3D multi-view modes
     // while keeping indexRelativeToMcp.x = 0.0 for unbiased Padacara zero-crossings.
     final double spreadMag;
-    if (localIndexMiddleSpreadX != null && localIndexMiddleSpreadX.isFinite) {
+    if (localIndexMiddleSpread != null && localIndexMiddleSpread.isFinite) {
+      spreadMag = localIndexMiddleSpread.abs();
+    } else if (localIndexMiddleSpreadX != null && localIndexMiddleSpreadX.isFinite) {
       spreadMag = localIndexMiddleSpreadX.abs().clamp(0.08, 1.45);
     } else {
       final curlDiff = (_smoothedCurls[1] - _smoothedCurls[2]).abs();
@@ -353,7 +397,7 @@ class VrMultiViewMudraFusion {
       palmDepthMeters: depth,
       palmCenterNormalized: vm.Vector3(palmX, palmY, 0.0),
       headRelativeMeters: headRel,
-      indexPointDirection: vm.Vector3(aimX, aimY, 0.0).normalized(),
+      indexPointDirection: poseDirection..normalize(),
       aimSteerX: aimX,
       aimForwardY: aimY,
       // Keep X = 0.0 so Padacara Finger-Walk phase zero-crossings stay unbiased
@@ -363,6 +407,7 @@ class VrMultiViewMudraFusion {
       palmScale: 0.12,
       hasFullLandmarks: anyDetailed,
       indexMiddleSpreadOverride: spreadMag,
+      walkDirection: localWalkDirection,
     );
   }
 

@@ -4,7 +4,7 @@ import 'package:vrlizate_mudras/vrlizate_mudras.dart';
 
 const ok = VrCompactMudraSample(
   hand: ControllerHand.right,
-  cameraRole: VrEMudraCameraRole.joystickUpward,
+  cameraRole: VrVMudraCameraRole.joystickUpward,
   confidence: .90,
   thumbCurl: .44,
   indexCurl: .50,
@@ -26,7 +26,7 @@ VrCompactMudraSample pose(ControllerHand hand, {required bool closed}) {
   final curl = closed ? .95 : .05;
   return VrCompactMudraSample(
     hand: hand,
-    cameraRole: VrEMudraCameraRole.joystickUpward,
+    cameraRole: VrVMudraCameraRole.joystickUpward,
     confidence: .95,
     thumbCurl: curl,
     indexCurl: curl,
@@ -37,6 +37,146 @@ VrCompactMudraSample pose(ControllerHand hand, {required bool closed}) {
 }
 
 void main() {
+  test('Gyan keeps one hold across fingertip changes on either hand', () {
+    const contacts = [
+      VrThumbContactChannel.indexTip,
+      VrThumbContactChannel.middleTip,
+      VrThumbContactChannel.ringTip,
+      VrThumbContactChannel.littleTip,
+    ];
+    for (final hand in ControllerHand.values) {
+      final engine = VrMudraCommandEngine()..setArmed(true);
+      addTearDown(engine.dispose);
+      final events = <int>[];
+      for (var i = 0; i < 100; i++) {
+        final contact = contacts[(i ~/ 4) % contacts.length];
+        final input = sample(
+          VrCompactMudraSample(
+            hand: hand,
+            cameraRole: VrVMudraCameraRole.joystickUpward,
+            confidence: .95,
+            thumbCurl: .44,
+            indexCurl: .50,
+            middleCurl: .50,
+            ringCurl: .50,
+            pinkyCurl: .50,
+            thumbContact: contact,
+          ),
+          i * 40000,
+        );
+        final frame = engine.update(
+          leftInput: hand == ControllerHand.left ? input : null,
+          rightInput: hand == ControllerHand.right ? input : null,
+          timeSeconds: i * .04,
+        );
+        final reading = hand == ControllerHand.left ? frame.left : frame.right;
+        expect(reading.isConfirmationPinch, isTrue);
+        expect(reading.signature.thumbContact, contact);
+        if (frame.triggeredEvent case final event?) {
+          expect(event.action, VrMudraSemanticAction.confirmSelect);
+          events.add(i);
+        }
+      }
+      expect(events, [10]);
+    }
+  });
+
+  test('a slow change of finger does not release a continuous pinch', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    var events = 0;
+    for (var i = 0; i < 90; i++) {
+      final next = VrCompactMudraSample(
+        hand: ControllerHand.right,
+        cameraRole: VrVMudraCameraRole.joystickUpward,
+        confidence: .95,
+        thumbCurl: .44,
+        indexCurl: .1,
+        middleCurl: i < 55 ? .2 : .5,
+        ringCurl: .1,
+        pinkyCurl: .1,
+        thumbContact: VrThumbContactChannel.middleTip,
+      );
+      final frame = engine.update(
+        rightInput: sample(i < 40 ? ok : next, i * 40000),
+        timeSeconds: i * .04,
+      );
+      if (frame.triggeredEvent != null) events++;
+    }
+    expect(events, 1);
+    expect(engine.latestState.right.isConfirmationPinch, isTrue);
+  });
+
+  test('opposite-hand observations cannot supply a missing pinch', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    for (var i = 0; i < 20; i++) {
+      final frame = engine.update(
+        leftInput: sample(ok, i * 40000),
+        timeSeconds: i * .04,
+      );
+      expect(frame.left.isConfirmationPinch, isFalse);
+      expect(frame.triggeredEvent, isNull);
+    }
+  });
+
+  test('straight tips, closed fists and palm contacts cannot confirm', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    for (final curl in [.05, .70, .95, .50]) {
+      for (final contact in VrThumbContactChannel.values) {
+        if (curl == .50 &&
+            contact != VrThumbContactChannel.none &&
+            contact != VrThumbContactChannel.palmCenter) {
+          continue;
+        }
+        engine.reset();
+        final posture = VrCompactMudraSample(
+          hand: ControllerHand.right,
+          cameraRole: VrVMudraCameraRole.desktopFaro,
+          confidence: .95,
+          thumbCurl: curl,
+          indexCurl: curl,
+          middleCurl: curl,
+          ringCurl: curl,
+          pinkyCurl: curl,
+          thumbContact: contact,
+        );
+        for (var i = 0; i < 20; i++) {
+          final frame = engine.update(
+            rightInput: sample(posture, i * 40000),
+            timeSeconds: i * .04,
+          );
+          expect(frame.right.isConfirmationPinch, isFalse);
+          expect(frame.triggeredEvent, isNull);
+        }
+      }
+    }
+  });
+
+  test('reuses one classification per optical reading and refreshes late evidence', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    VrMudraHandInput input(int latest, int shared) => VrMudraHandInput(
+      tracked: false,
+      confidence: ok.confidence,
+      remoteObservations: const [ok],
+      captureTimestampMicros: latest,
+      holdCaptureTimestampMicros: shared,
+    );
+    final first = engine.update(rightInput: input(1000000, 990000), timeSeconds: 0);
+    final repeated = engine.update(rightInput: input(1000000, 990000), timeSeconds: .008);
+    expect(first.rightMlpPrediction.evaluated, isTrue);
+    expect(repeated.rightMlpPrediction, same(first.rightMlpPrediction));
+    final converged = engine.update(rightInput: input(1000000, 1000000), timeSeconds: .016);
+    expect(converged.rightMlpPrediction, isNot(same(first.rightMlpPrediction)));
+    final fresh = engine.update(rightInput: input(1033000, 1033000), timeSeconds: .034);
+    expect(fresh.rightMlpPrediction, isNot(same(converged.rightMlpPrediction)));
+    final stale = engine.update(rightInput: input(1033000, 1033000), timeSeconds: .6);
+    expect(stale.rightMlpPrediction.evaluated, isFalse);
+    expect(engine.update(timeSeconds: .62).rightMlpPrediction.evaluated, isFalse);
+  });
+
   test(
     'one compact OK capture, prediction, and reordered samples cannot confirm',
     () {
@@ -85,7 +225,7 @@ void main() {
   test('fresh open palm from Faro cannot renew a frozen joystick OK', () {
     const open = VrCompactMudraSample(
       hand: ControllerHand.right,
-      cameraRole: VrEMudraCameraRole.desktopFaro,
+      cameraRole: VrVMudraCameraRole.desktopFaro,
       confidence: .40,
       thumbCurl: .05,
       indexCurl: .05,
@@ -203,6 +343,49 @@ void main() {
     }
   });
 
+  test('a long pinch fires once until released, even across brief noise', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    final open = pose(ControllerHand.right, closed: false);
+    final events = <int>[];
+    for (var i = 0; i < 150; i++) {
+      final released = i >= 100 && i < 115;
+      final frame = engine.update(
+        rightInput: i >= 40 && i < 44
+            ? null
+            : sample(released || i == 70 ? open : ok, i * 40000),
+        timeSeconds: i * .04,
+      );
+      if (frame.triggeredEvent != null) events.add(i);
+      if (i >= 15 && i < 100) expect(frame.chargingProgress, 0);
+    }
+    expect(events, hasLength(2));
+    expect(events.first, lessThan(15));
+    expect(events.last, greaterThanOrEqualTo(115));
+  });
+
+  test('a different command can follow a pinch without a neutral pose', () {
+    final engine = VrMudraCommandEngine()..setArmed(true);
+    addTearDown(engine.dispose);
+    final left = pose(ControllerHand.left, closed: true);
+    final right = pose(ControllerHand.right, closed: true);
+    final events = <VrMudraSemanticAction>[];
+    for (var i = 0; i < 130; i++) {
+      final fists = i >= 15;
+      final frame = engine.update(
+        leftInput: fists ? sample(left, i * 40000) : null,
+        rightInput: sample(fists ? right : ok, i * 40000),
+        timeSeconds: i * .04,
+      );
+      final event = frame.triggeredEvent;
+      if (event != null) events.add(event.action);
+    }
+    expect(events, [
+      VrMudraSemanticAction.confirmSelect,
+      VrMudraSemanticAction.backExit,
+    ]);
+  });
+
   test('a new scene clock and explicit reset drop previous rule cooldowns', () {
     final engine = VrMudraCommandEngine()..setArmed(true);
     addTearDown(engine.dispose);
@@ -229,8 +412,8 @@ void main() {
 
   test('a joystick and Faro do not report an active visor camera', () {
     final topology = VrMudraTrackingTopology.fromCameras({
-      VrEMudraCameraRole.joystickUpward,
-      VrEMudraCameraRole.desktopFaro,
+      VrVMudraCameraRole.joystickUpward,
+      VrVMudraCameraRole.desktopFaro,
     });
     expect(topology, VrMudraTrackingTopology.joystickAndDesktop);
     expect(topology.isMultiView, isTrue);

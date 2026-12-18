@@ -23,7 +23,7 @@ class VrMudraGateState {
     justToggled: false,
   );
 
-  /// True when the eMudra reader is actively interpreting gestures.
+  /// True when the vMudra reader is actively interpreting gestures.
   final bool armed;
 
   /// When false, the gate acts as always-armed (power-user mode).
@@ -63,7 +63,7 @@ class VrMudraGateState {
 ///
 /// Requires placing one hand neatly over the other (both hands relaxed/open,
 /// horizontally aligned, vertically stacked or overlapping, and close in depth)
-/// for [holdDurationSeconds] (`0.60 s`) to cleanly toggle eMudra reading
+/// for [holdDurationSeconds] (`0.60 s`) to cleanly toggle vMudra reading
 /// **ON ↔ OFF**. Eliminates Midas-touch false triggers during everyday hand
 /// movement, grabbing props, or resting hands.
 class VrMudraGate {
