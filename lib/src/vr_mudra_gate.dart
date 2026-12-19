@@ -174,7 +174,18 @@ class VrMudraGate {
     required double timeSeconds,
     double? captureTimeSeconds,
     bool requireVerticalStackWhenArmed = false,
+    double? dropoutGraceOverrideSeconds,
+    double? maxStepCreditSeconds,
   }) {
+    final effectiveGrace =
+        dropoutGraceOverrideSeconds != null &&
+            dropoutGraceOverrideSeconds > dropoutGraceSeconds
+        ? dropoutGraceOverrideSeconds
+        : dropoutGraceSeconds;
+    final effectiveMaxCredit =
+        maxStepCreditSeconds != null && maxStepCreditSeconds > 0.20
+        ? maxStepCreditSeconds
+        : 0.20;
     if (_lastTimeSeconds != null && timeSeconds < _lastTimeSeconds!) reset();
     final dt = _lastTimeSeconds == null
         ? 0.033
@@ -230,11 +241,11 @@ class VrMudraGate {
     if (previous == null || capture > previous) {
       final credit = previous == null ? 0.0 : capture - previous;
       _lastStackedCapture = capture;
-      _graceRemaining = dropoutGraceSeconds;
-      if (credit > dropoutGraceSeconds) {
+      _graceRemaining = effectiveGrace;
+      if (credit > effectiveGrace) {
         _holdAccumSeconds = 0;
       } else {
-        _holdAccumSeconds += credit.clamp(0.0, 0.20);
+        _holdAccumSeconds += credit.clamp(0.0, effectiveMaxCredit);
       }
     }
     final progress = (_holdAccumSeconds / holdDurationSeconds).clamp(0.0, 1.0);
