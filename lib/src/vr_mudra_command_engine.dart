@@ -702,20 +702,12 @@ class VrMudraCommandEngine {
                 previous.walk.stanceReady ||
                 previous.worldTurn.active ||
                 previous.worldTurn.modifierHeld));
-    final activeSampleInterval = bypassWindow
-        ? 0.0
-        : policy.intervalFor(armed: effectiveArmed);
-    final effectiveHandGrace = math.max(
-      handDropoutGraceSeconds,
-      activeSampleInterval * 2.1,
-    );
-    final effectiveGateGrace = math.max(
-      gate.dropoutGraceSeconds,
-      activeSampleInterval * 2.1,
-    );
-    final effectiveMaxCredit = math.max(0.20, activeSampleInterval * 1.35);
-    final runMlpNow =
-        effectiveArmed || readOnly || !policy.skipMlpWhenDisarmed;
+    // Sampling throttles classification only. The optical clock advances on
+    // every real capture, so a wide standby window must not extend a stale hold.
+    final effectiveHandGrace = handDropoutGraceSeconds;
+    final effectiveGateGrace = gate.dropoutGraceSeconds;
+    const effectiveMaxCredit = 0.20;
+    final runMlpNow = effectiveArmed || readOnly || !policy.skipMlpWhenDisarmed;
 
     var leftSettled = true;
     var rightSettled = true;
@@ -775,76 +767,13 @@ class VrMudraCommandEngine {
         activeCameras.add(VrVMudraCameraRole.visorUltraWide);
       }
 
-      if (policy.enabled && !bypassWindow) {
-        final fingerprint = VrMudraPoseFingerprint.fromInput(input, remote);
-        final decision = sampler.evaluate(
-          fingerprint: fingerprint,
-          nowSeconds: timeSeconds,
-          policy: policy,
-          armed: effectiveArmed,
-          bypassWindow: false,
-        );
-        switch (decision) {
-          case VrMudraSampleDecision.untracked:
-            setSettled(false);
-            if (capture.needsFilterReset(dt, effectiveHandGrace)) {
-              singleReader.reset();
-              multiView.reset();
-            }
-            return idleReading;
-          case VrMudraSampleDecision.skipWindow:
-            _skippedWindowFrames++;
-            final cached = capture.reading;
-            if (cached == null ||
-                timeSeconds - capture.seenAt > effectiveHandGrace) {
-              setSettled(false);
-              return idleReading;
-            }
-            setSettled(sampler.hasClassifiedSample);
-            return cached;
-          case VrMudraSampleDecision.settling:
-            _skippedSettlingFrames++;
-            // Hand is actively moving or still positioning — wait until it
-            // settles instead of running topology/MLP on transient frames.
-            setSettled(false);
-            final cached = capture.reading;
-            if (cached != null) {
-              capture.seenAt = timeSeconds;
-              return cached;
-            }
-            return idleReading;
-          case VrMudraSampleDecision.reuseUnchangedPose:
-            _skippedUnchangedSamples++;
-            final cached = capture.reading;
-            if (cached != null) {
-              // Refresh optical hold clock (still guarding monotonic/non-frozen
-              // capture stamps) WITHOUT re-running topology or MLP!
-              capture.advance(
-                input!,
-                timeSeconds,
-                remote,
-                hasLocalNorm21 ? input.landmarks21Normalized : null,
-                hasLocalWorld21 ? input.worldLandmarks21 : null,
-                effectiveHandGrace,
-              );
-              if (timeSeconds - capture.seenAt > effectiveHandGrace) {
-                setSettled(false);
-                if (capture.needsFilterReset(dt, effectiveHandGrace)) {
-                  singleReader.reset();
-                  multiView.reset();
-                }
-                return idleReading;
-              }
-              setSettled(true);
-              return cached;
-            }
-            // No cached reading yet; fall through to classify once.
-            break;
-          case VrMudraSampleDecision.classifyNewPose:
-            break;
-        }
+      // Reject render ticks and replays before they can settle a pose. This
+      // also keeps unchanged holds on the optical cadence rather than waiting
+      // for another topology/MLP classification window.
+      final spaced = policy.enabled && !bypassWindow;
+      if (spaced && timeSeconds - capture.seenAt > effectiveHandGrace) {
+        sampler.reset();
       }
-
       final fresh = capture.advance(
         input!,
         timeSeconds,
@@ -853,20 +782,56 @@ class VrMudraCommandEngine {
         hasLocalWorld21 ? input.worldLandmarks21 : null,
         effectiveHandGrace,
       );
-      if (!fresh &&
-          (capture.reading == null ||
-              timeSeconds - capture.seenAt > effectiveHandGrace)) {
-        setSettled(false);
-        if (capture.needsFilterReset(dt, effectiveHandGrace)) {
-          singleReader.reset();
-          multiView.reset();
+      if (!fresh) {
+        final cached = capture.reading;
+        if (cached == null ||
+            timeSeconds - capture.seenAt > effectiveHandGrace) {
+          setSettled(false);
+          if (capture.needsFilterReset(dt, effectiveHandGrace)) {
+            singleReader.reset();
+            multiView.reset();
+          }
+          return idleReading;
         }
-        return idleReading;
+        // A gate toggle requests a new classification but isn't a physical
+        // separation. Keep the existing latch until a capture shows release.
+        return cached;
       }
 
-      if (!fresh) {
-        setSettled(true);
-        return capture.reading!;
+      if (spaced) {
+        final decision = sampler.evaluate(
+          fingerprint: VrMudraPoseFingerprint.fromInput(input, remote),
+          nowSeconds: capture._poseTime,
+          policy: policy,
+          armed: effectiveArmed,
+          remote: remote,
+          hasLocal21: hasLocal21,
+        );
+        switch (decision) {
+          case VrMudraSampleDecision.untracked:
+          case VrMudraSampleDecision.settling:
+            _skippedSettlingFrames++;
+            // A changed contact releases the previous command immediately.
+            // A display tick cannot resurrect its reading during settling.
+            capture.reading = null;
+            capture.prediction = VrMudraMlpPrediction.untracked;
+            setSettled(false);
+            return idleReading;
+          case VrMudraSampleDecision.skipWindow:
+            _skippedWindowFrames++;
+            setSettled(capture.reading != null);
+            return capture.reading ?? idleReading;
+          case VrMudraSampleDecision.reuseUnchangedPose:
+            _skippedUnchangedSamples++;
+            final cached = capture.reading;
+            if (cached != null) return cached;
+            break;
+          case VrMudraSampleDecision.classifyNewPose:
+            break;
+        }
+      } else if (policy.enabled) {
+        // Dynamic locomotion/catalog classification replaced the cached pose.
+        sampler.reset();
       }
 
       _classifiedSamples++;

@@ -281,6 +281,8 @@ class VrMudraPoseFingerprint {
 class VrMudraHandPoseSampler {
   double _lastCheckedAt = double.negativeInfinity;
   VrMudraPoseFingerprint? _settleAnchor;
+  List<VrCompactMudraSample> _anchorViews = const [];
+  bool _anchorHasLocal21 = false;
   double _settleStartedAt = double.negativeInfinity;
   VrMudraPoseFingerprint? _lastClassified;
   bool _hasEvaluatedSettledPose = false;
@@ -298,9 +300,38 @@ class VrMudraHandPoseSampler {
   void reset() {
     _lastCheckedAt = double.negativeInfinity;
     _settleAnchor = null;
+    _anchorViews = const [];
+    _anchorHasLocal21 = false;
     _settleStartedAt = double.negativeInfinity;
     _lastClassified = null;
     _hasEvaluatedSettledPose = false;
+  }
+
+  // The main fingerprint represents the visor or the strongest remote view.
+  // A second camera can still add, correct or withdraw fingertip evidence.
+  bool _viewsChanged(List<VrCompactMudraSample> views, double epsilon) {
+    if (views.length != _anchorViews.length) return true;
+    for (final view in views) {
+      VrCompactMudraSample? before;
+      for (final old in _anchorViews) {
+        if (old.cameraRole == view.cameraRole) {
+          before = old;
+          break;
+        }
+      }
+      if (before == null ||
+          before.hasDetailedDigits != view.hasDetailedDigits ||
+          before.thumbContact != view.thumbContact ||
+          before.palmZone != view.palmZone ||
+          (before.thumbCurl - view.thumbCurl).abs() > epsilon ||
+          (before.indexCurl - view.indexCurl).abs() > epsilon ||
+          (before.middleCurl - view.middleCurl).abs() > epsilon ||
+          (before.ringCurl - view.ringCurl).abs() > epsilon ||
+          (before.pinkyCurl - view.pinkyCurl).abs() > epsilon) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Evaluates whether the raw hand pose should be skipped, wait to settle,
@@ -311,6 +342,8 @@ class VrMudraHandPoseSampler {
     required VrMudraSamplingPolicy policy,
     required bool armed,
     bool bypassWindow = false,
+    List<VrCompactMudraSample> remote = const [],
+    bool hasLocal21 = false,
   }) {
     if (fingerprint == null) {
       reset();
@@ -326,34 +359,33 @@ class VrMudraHandPoseSampler {
       return VrMudraSampleDecision.classifyNewPose;
     }
 
+    // Check release on every distinct observation, even inside a cooldown.
+    // Only the expensive classification is rate-limited.
+    final anchor = _settleAnchor;
+    final moved =
+        anchor == null ||
+        hasLocal21 != _anchorHasLocal21 ||
+        fingerprint.distanceTo(anchor) > policy.motionEpsilon ||
+        _viewsChanged(remote, policy.motionEpsilon);
+    if (moved) {
+      invalidateClassifiedSample();
+      _settleAnchor = fingerprint;
+      _anchorViews = remote.isEmpty
+          ? const []
+          : List.of(remote, growable: false);
+      _anchorHasLocal21 = hasLocal21;
+      _settleStartedAt = nowSeconds;
+    }
+
     final interval = policy.intervalFor(armed: armed);
     if (interval > 0.0 &&
         _lastCheckedAt.isFinite &&
         nowSeconds - _lastCheckedAt < interval) {
-      return VrMudraSampleDecision.skipWindow;
+      return moved
+          ? VrMudraSampleDecision.settling
+          : VrMudraSampleDecision.skipWindow;
     }
     _lastCheckedAt = nowSeconds;
-
-    final anchor = _settleAnchor;
-    if (anchor == null) {
-      _settleAnchor = fingerprint;
-      _settleStartedAt = nowSeconds;
-      if (policy.settleDurationSeconds <= 0.0) {
-        _lastClassified = fingerprint;
-        _hasEvaluatedSettledPose = true;
-        return VrMudraSampleDecision.classifyNewPose;
-      }
-      return VrMudraSampleDecision.settling;
-    }
-
-    final motionDelta = fingerprint.distanceTo(anchor);
-    if (motionDelta > policy.motionEpsilon) {
-      // Hand is still moving/repositioning — reset settle timer and do NOT
-      // waste CPU trying to guess transient intermediate hand poses.
-      _settleAnchor = fingerprint;
-      _settleStartedAt = nowSeconds;
-      return VrMudraSampleDecision.settling;
-    }
 
     // Hand is steady relative to anchor; check whether it has settled long enough.
     if (nowSeconds - _settleStartedAt < policy.settleDurationSeconds) {
