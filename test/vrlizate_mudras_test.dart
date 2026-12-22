@@ -769,10 +769,10 @@ void main() {
         VrThumbContactChannel.indexTip,
       );
 
-      // Add Desktop Faro (C_PC) -> upgrades seamlessly to 3D Tri-Camera!
-      const desktopFaro = VrCompactMudraSample(
+      // Add Dock Station (C_PC) -> upgrades seamlessly to 3D Tri-Camera!
+      const desktopDock = VrCompactMudraSample(
         hand: ControllerHand.right,
-        cameraRole: VrVMudraCameraRole.desktopFaro,
+        cameraRole: VrVMudraCameraRole.desktopDock,
         confidence: 0.94,
         thumbCurl: 0.46,
         indexCurl: 0.46,
@@ -788,7 +788,7 @@ void main() {
           landmarks21Normalized: visorOccludedLandmarks,
           remoteObservations: const <VrCompactMudraSample>[
             joystickPalmar,
-            desktopFaro,
+            desktopDock,
           ],
         ),
         timeSeconds: 0.25,

@@ -96,7 +96,7 @@ void main() {
         final state = step(
           i,
           oldest: 15,
-          views: [_pinch, _palm(VrVMudraCameraRole.desktopFaro)],
+          views: [_pinch, _palm(VrVMudraCameraRole.desktopDock)],
         );
         expect(state.triggeredEvent, isNull);
       }

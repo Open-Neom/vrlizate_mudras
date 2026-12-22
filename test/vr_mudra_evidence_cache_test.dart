@@ -31,7 +31,7 @@ void main() {
   test('middle camera can change or leave without renewing a hold', () {
     final engine = VrMudraCommandEngine()..setArmed(true);
     addTearDown(engine.dispose);
-    // Faro and visor mark the two fixed acquisition times. A third source
+    // Dock and visor mark the two fixed acquisition times. A third source
     // can override an obscured thumb between those times.
     VrMudraFrameState read(double time, bool? pinch) => engine.update(
       timeSeconds: time,
@@ -44,7 +44,7 @@ void main() {
           _right(VrVMudraCameraRole.visorUltraWide, confidence: .32),
           if (pinch != null)
             _right(VrVMudraCameraRole.joystickUpward, pinch: pinch),
-          _right(VrVMudraCameraRole.desktopFaro, confidence: .32),
+          _right(VrVMudraCameraRole.desktopDock, confidence: .32),
         ],
       ),
     );

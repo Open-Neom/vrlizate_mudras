@@ -293,7 +293,7 @@ class _VrMudraCatalogPanelState extends State<VrMudraCatalogPanel> {
               _CamRoleDot(
                 label: 'PC',
                 active: state.activeCameras.contains(
-                  VrVMudraCameraRole.desktopFaro,
+                  VrVMudraCameraRole.desktopDock,
                 ),
               ),
               if (state.gate.holdProgress > 0.01) ...<Widget>[

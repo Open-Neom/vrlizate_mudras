@@ -133,7 +133,7 @@ void main() {
         engine.reset();
         final posture = VrCompactMudraSample(
           hand: ControllerHand.right,
-          cameraRole: VrVMudraCameraRole.desktopFaro,
+          cameraRole: VrVMudraCameraRole.desktopDock,
           confidence: .95,
           thumbCurl: curl,
           indexCurl: curl,
@@ -222,10 +222,10 @@ void main() {
     },
   );
 
-  test('fresh open palm from Faro cannot renew a frozen joystick OK', () {
+  test('fresh open palm from Dock cannot renew a frozen joystick OK', () {
     const open = VrCompactMudraSample(
       hand: ControllerHand.right,
-      cameraRole: VrVMudraCameraRole.desktopFaro,
+      cameraRole: VrVMudraCameraRole.desktopDock,
       confidence: .40,
       thumbCurl: .05,
       indexCurl: .05,
@@ -410,10 +410,10 @@ void main() {
     verifyWindow(0);
   });
 
-  test('a joystick and Faro do not report an active visor camera', () {
+  test('a joystick and Dock do not report an active visor camera', () {
     final topology = VrMudraTrackingTopology.fromCameras({
       VrVMudraCameraRole.joystickUpward,
-      VrVMudraCameraRole.desktopFaro,
+      VrVMudraCameraRole.desktopDock,
     });
     expect(topology, VrMudraTrackingTopology.joystickAndDesktop);
     expect(topology.isMultiView, isTrue);

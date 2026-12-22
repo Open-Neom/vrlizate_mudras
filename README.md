@@ -4,7 +4,7 @@
 
 Lector combinatorio de **vMudras** (gestos de mano de 21 puntos) para el **VRlizate SDK** (`v1.0.0`): compuerta de activación **Dhyana**, locomoción sin mando mediante caminata de dedos **Padacāra**, giro de 360° **Chakra-Turn**, fusión multi-cámara **1D / 2D / 3D** y panel visual de catálogo y grabación de gestos propios.
 
-> Versión actual: **1.0.0**. Consulta [CHANGELOG.md](CHANGELOG.md). Permite controlar experiencias VR completamente manos libres usando la cámara del smartphone visor, el segundo teléfono o la Estación Faro.
+> Versión actual: **1.0.0**. Consulta [CHANGELOG.md](CHANGELOG.md). Permite controlar experiencias VR completamente manos libres usando la cámara del smartphone visor, el segundo teléfono o la Dock Station.
 
 ---
 
@@ -13,7 +13,7 @@ Lector combinatorio de **vMudras** (gestos de mano de 21 puntos) para el **VRliz
 - **Interacción VR sin controles físicos:** clasifica cada uno de los 5 dedos en **Extendido (`E`)**, **Arqueado (`A`)** o **Cerrado (`F`)** usando ángulos 3D invariantes a la escala (`3^5 = 243` configuraciones por mano, `59,049` bimanuales).
 - **Cero disparos accidentales (`VrMudraGate`):** la compuerta **Dhyana** (apilar una mano sobre la otra durante `0.60 s`) arma o desarma la lectura de gestos de forma deliberada.
 - **Caminar y girar sin joystick:** con **Padacāra** (`VrMudraFingerWalkDetector`) mueves los dedos índice y medio para caminar a velocidad proporcional y giras 360° con **Chakra-Turn** (`VrMudraWorldTurnDetector`).
-- **Filtro anti-falsos positivos y fusión tri-cámara:** `VrMultiViewMudraFusion` combina observaciones del visor (1D), teléfono mando (2D) y Estación Faro PC (3D) con un clasificador ligero Micro-MLP (`no_gesture`).
+- **Filtro anti-falsos positivos y fusión tri-cámara:** `VrMultiViewMudraFusion` combina observaciones del visor (1D), teléfono mando (2D) y Dock Station PC (3D) con un clasificador ligero Micro-MLP (`no_gesture`).
 
 ---
 

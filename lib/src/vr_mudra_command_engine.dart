@@ -139,7 +139,7 @@ class VrMudraHandInput {
   final bool coarsePinching;
 
   /// Optional compact edge-computed observations from complementary remote
-  /// cameras (`C3` Joystick upward palmar camera and/or `C_PC` Desktop Faro).
+  /// cameras (`C3` Joystick upward palmar camera and/or `C_PC` Dock Station).
   final List<VrCompactMudraSample> remoteObservations;
 
   /// Monotonic timestamp of the newest real camera capture for this hand,

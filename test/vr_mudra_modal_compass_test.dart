@@ -5,7 +5,7 @@ import 'package:vrlizate_mudras/vrlizate_mudras.dart';
 
 const _visor = VrVMudraCameraRole.visorUltraWide;
 const _phone = VrVMudraCameraRole.joystickUpward;
-const _faro = VrVMudraCameraRole.desktopFaro;
+const _dock = VrVMudraCameraRole.desktopDock;
 
 const _pinch = VrCompactMudraSample(
   hand: ControllerHand.right,
@@ -218,7 +218,7 @@ void main() {
   });
 
   test(
-    'rotated phone and Faro keep gesture votes but cannot rotate the visor heading',
+    'rotated phone and Dock keep gesture votes but cannot rotate the visor heading',
     () {
       final fusion = VrMultiViewMudraFusion(hand: ControllerHand.right);
       for (final y in [1.0, 0.0, -1.0]) {
@@ -226,7 +226,7 @@ void main() {
           observations: [
             _index(_visor, 1, 0),
             _index(_phone, y == 0 ? -1 : 0, y),
-            _index(_faro, -1, 0),
+            _index(_dock, -1, 0),
           ],
         );
         expect(f.aimSteerX, closeTo(1, .0001));
@@ -235,7 +235,7 @@ void main() {
         expect(f.confidence, greaterThan(.90));
       }
       final remote = fusion.fuse(
-        observations: [_index(_phone, 1, 0), _index(_faro, 1, 0)],
+        observations: [_index(_phone, 1, 0), _index(_dock, 1, 0)],
       );
       expect(remote.isIndexCompassStance, isTrue);
       expect(remote.aimSteerX, 0);
@@ -270,7 +270,7 @@ void main() {
       final conflict = tick(.06, [_index(_phone, 0, -1), _index(_visor, 1, 0)]);
       expect(conflict.isMoving, isFalse);
       expect(conflict.forwardY, 0);
-      expect(tick(.12, [_index(_faro, 0, 1)]).isMoving, isFalse);
+      expect(tick(.12, [_index(_dock, 0, 1)]).isMoving, isFalse);
       expect(tick(.18, [_index(_visor, -1, 0)]).steerX, lessThan(0));
       expect(
         tick(.21, const []).isMoving,

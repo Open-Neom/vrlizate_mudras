@@ -18,11 +18,11 @@ enum VrMudraTrackingTopology {
   none(shortTag: '—', labelEs: 'Sin cámara activa'),
   oneDeviceVisor(shortTag: '1D', labelEs: '1D · Visor'),
   twoDeviceVisorJoystick(shortTag: '2D', labelEs: '2D · Visor + Mando'),
-  twoDeviceVisorDesktop(shortTag: '2D', labelEs: '2D · Visor + PC Faro'),
+  twoDeviceVisorDesktop(shortTag: '2D', labelEs: '2D · Visor + PC Dock Station'),
   threeDeviceTriCamera(shortTag: '3D', labelEs: '3D · Tri-Cámara'),
   joystickOnly(shortTag: '2D', labelEs: '2D · Cámara Mando'),
-  desktopOnly(shortTag: '2D', labelEs: '2D · PC Faro'),
-  joystickAndDesktop(shortTag: '2D', labelEs: '2D · Mando + PC Faro');
+  desktopOnly(shortTag: '2D', labelEs: '2D · PC Dock Station'),
+  joystickAndDesktop(shortTag: '2D', labelEs: '2D · Mando + PC Dock Station');
 
   const VrMudraTrackingTopology({
     required this.shortTag,
@@ -42,7 +42,7 @@ enum VrMudraTrackingTopology {
   static VrMudraTrackingTopology fromCameras(Set<VrVMudraCameraRole> cameras) {
     final hasVisor = cameras.contains(VrVMudraCameraRole.visorUltraWide);
     final hasJoy = cameras.contains(VrVMudraCameraRole.joystickUpward);
-    final hasPc = cameras.contains(VrVMudraCameraRole.desktopFaro);
+    final hasPc = cameras.contains(VrVMudraCameraRole.desktopDock);
     if (hasVisor && hasJoy && hasPc) return threeDeviceTriCamera;
     if (hasVisor && hasJoy) return twoDeviceVisorJoystick;
     if (hasVisor && hasPc) return twoDeviceVisorDesktop;
@@ -66,7 +66,7 @@ typedef VrRemoteCompassMapper =
 ///   Compass direction & close depth).
 /// - **`C3` (`joystickUpward`)**: upward palmar view from lap/desk (strongest
 ///   on occluded thumb-to-finger contacts and relaxed lap Finger-Walk).
-/// - **`C_PC` (`desktopFaro`)**: 3rd-person frontal webcam (strongest on
+/// - **`C_PC` (`desktopDock`)**: 3rd-person frontal webcam (strongest on
 ///   bimanual geometry, 60 Hz smoothness, and wide no-fatigue FOV).
 ///
 /// Maintains temporal EMA smoothing and Schmitt-trigger hysteresis across
@@ -150,7 +150,7 @@ class VrMultiViewMudraFusion {
       if (obs.confidence > peakConfidence) peakConfidence = obs.confidence;
 
       final curlRoleWeight = switch (obs.cameraRole) {
-        VrVMudraCameraRole.desktopFaro => 1.25,
+        VrVMudraCameraRole.desktopDock => 1.25,
         VrVMudraCameraRole.joystickUpward => 1.20,
         VrVMudraCameraRole.visorUltraWide => 1.00,
       };
@@ -165,7 +165,7 @@ class VrMultiViewMudraFusion {
       // Palmar upward Joystick (`C3`) excels on occluded thumb-to-finger contact!
       final contactRoleWeight = switch (obs.cameraRole) {
         VrVMudraCameraRole.joystickUpward => 1.48,
-        VrVMudraCameraRole.desktopFaro => 1.18,
+        VrVMudraCameraRole.desktopDock => 1.18,
         VrVMudraCameraRole.visorUltraWide => 0.85,
       };
       final wContact = obs.confidence * contactRoleWeight * detailFactor;
@@ -198,7 +198,7 @@ class VrMultiViewMudraFusion {
                 obs.confidence *
                 switch (obs.cameraRole) {
                   VrVMudraCameraRole.visorUltraWide => 1.32,
-                  VrVMudraCameraRole.desktopFaro => 1.15,
+                  VrVMudraCameraRole.desktopDock => 1.15,
                   VrVMudraCameraRole.joystickUpward => 0.88,
                 };
             wSumAim += weight;
@@ -212,7 +212,7 @@ class VrMultiViewMudraFusion {
       if (obs.hasDetailedDigits) {
         final walkRoleWeight = switch (obs.cameraRole) {
           VrVMudraCameraRole.joystickUpward => 1.30,
-          VrVMudraCameraRole.desktopFaro => 1.15,
+          VrVMudraCameraRole.desktopDock => 1.15,
           VrVMudraCameraRole.visorUltraWide => 1.00,
         };
         final wWalk = obs.confidence * walkRoleWeight;
@@ -221,10 +221,10 @@ class VrMultiViewMudraFusion {
         walkZAcc += obs.indexMiddlePhaseZ * wWalk;
       }
 
-      // Palm framing: Desktop Faro (`C_PC`) excels on wide bimanual framing,
+      // Palm framing: Dock Station (`C_PC`) excels on wide bimanual framing,
       // Visor (`C1`) excels on close metric depth.
       final palmRoleWeight = switch (obs.cameraRole) {
-        VrVMudraCameraRole.desktopFaro => 1.35,
+        VrVMudraCameraRole.desktopDock => 1.35,
         VrVMudraCameraRole.visorUltraWide => 1.25,
         VrVMudraCameraRole.joystickUpward => 1.00,
       };
@@ -401,7 +401,7 @@ class VrMultiViewMudraFusion {
       aimSteerX: aimX,
       aimForwardY: aimY,
       // Keep X = 0.0 so Padacara Finger-Walk phase zero-crossings stay unbiased
-      // on Visor (C1), Joystick (C3), and PC Faro!
+      // on Visor (C1), Joystick (C3), and PC Dock Station!
       indexRelativeToMcp: vm.Vector3(0.0, walkY, walkZ),
       middleRelativeToMcp: vm.Vector3.zero(),
       palmScale: 0.12,
